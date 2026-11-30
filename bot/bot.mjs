@@ -1251,8 +1251,9 @@ function desiredTagNickname(member, managedOnly = false) {
   if (managedOnly && !details?.displayName && !details?.rank && !slot) return null;
   const name=details?.displayName || profiles[member.id]?.name || member.user.globalName || member.user.username;
   const [group,number]=slot?.split(':')??[];
-  const position=group && (/^1-[1-6]$/.test(group)?group:rosterSlotCode(group,Number(number)));
-  return discordNickname(name,details?.rank,position);
+  const position=group && (/^1-[1-6]$/.test(group)?group:rosterGroups[group].label);
+  const zap=group && rosterSlotCode(group,Number(number));
+  return discordNickname(name,details?.rank,zap,position);
 }
 
 function canSyncNickname(guild,member) {

@@ -26,14 +26,20 @@ export function rankedName(name, rank) {
   const title = canonicalRank(rank);
   return title && base ? ranks[title]+' '+base : base;
 }
-export function discordNickname(name, rank, zap) {
-  const label=rankedName(name,rank);
-  const suffix=zap ? ' ['+zap+']' : '';
-  const available = 32-suffix.length;
+function shortenNicknamePart(text, limit) {
   let shortened = '';
-  for (const character of label) {
-    if (shortened.length + character.length > available) break;
+  for (const character of text) {
+    if (shortened.length + character.length > limit) break;
     shortened += character;
   }
-  return shortened.trimEnd()+suffix;
+  return shortened.trimEnd();
+}
+
+export function discordNickname(name, rank, zap, position) {
+  const label = rankedName(name,rank);
+  const code = zap ? ' ('+zap+')' : '';
+  const positionLimit = 32-code.length-3-Math.min(label.length,10);
+  const shortPosition = position ? shortenNicknamePart(position,positionLimit) : '';
+  const suffix = code+(shortPosition ? ' ['+shortPosition+']' : '');
+  return shortenNicknamePart(label,32-suffix.length)+suffix;
 }

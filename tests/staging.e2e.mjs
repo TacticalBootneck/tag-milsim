@@ -216,14 +216,14 @@ try {
   assert.match(await verify(await get('/members/',student)),/id="next-action-heading">My Next Action/);
   await verify(await get(memberApi),401);
   const actionApi='/api/member/action';
-  assert.equal(members.get(uid.alice).nickname,'alice [A]');
+  assert.equal(members.get(uid.alice).nickname,'alice (A) [DEVGRU Alpha]');
   const captain=members.get(uid.command);
   await verify(await post(command,{action:'member-details',values:{member:uid.command,name:'Tactical Bootneck'}},actionApi));
   await verify(await post(command,{action:'member-rank',values:{member:uid.command,rank:'Captain'}},actionApi));
   assert.equal(captain.nickname,'CPT Tactical Bootneck');
   const seat={slot:'1-6:1',member:uid.command,previous:''};
   await verify(await post(command,{action:'standing',values:seat},actionApi));
-  assert.equal(captain.nickname,'CPT Tactical Bootneck [1-6]');
+  assert.equal(captain.nickname,'CPT Tactical Bootnec (1C6) [1-6]');
   await verify(await post(command,{action:'standing',values:{...seat,member:'',previous:uid.command}},actionApi));
   assert.equal(captain.nickname,'CPT Tactical Bootneck');
   const pilotMember=members.get(uid.pilot);
