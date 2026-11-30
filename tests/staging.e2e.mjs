@@ -77,7 +77,7 @@ const channels=new Map([trainingChannel,specialistChannel,ordersChannel,privateC
 }]));
 const guild={id:everyone,name:'TAG staging',commands:{create:async()=>{}},channels:{fetch:async id=>id?channels.get(id):channels},
   roles:{everyone:safeRole(everyone),fetch:async id=>id?memberRoles.get(id):memberRoles,cache:memberRoles},
-  members:{me:{id:snow(230)},cache:members,list:async()=>members,fetch:async input=>{
+  members:{me:{id:snow(230),permissions:{has:name=>name==='ManageNicknames'}},cache:members,list:async()=>members,fetch:async input=>{
     if (!input) return members;
     const member=members.get(typeof input==='string'?input:input.user);
     if (!member) { const error=new Error('Unknown member');error.code=10007;throw error; }
@@ -88,7 +88,9 @@ for (const [name,id] of Object.entries(uid)) {
   const user={id,username:name,bot:false,send:async message=>{captures.dms.push({id,message});return {id:snow(sent++)};}};
   members.set(id,{guild,id,user,displayName:name,joinedTimestamp:joined,pending:false,kickable:true,manageable:true,
     roles:{cache:roleSet,add:async role=>roleSet.set(role.id??role,safeRole(role.id??role)),remove:async role=>roleSet.delete(role.id??role)},
-    kick:async()=>{captures.kicks.push(id);members.delete(id);},setNickname:async()=>{}});
+    nickname:null,
+    kick:async()=>{captures.kicks.push(id);members.delete(id);},
+    async setNickname(nickname) { this.nickname=nickname; this.displayName=nickname; return this; }});
 }
 globalThis.tagFixture={guild,botId:snow(230),members};
 const ticks=new Map();
@@ -214,6 +216,16 @@ try {
   assert.match(await verify(await get('/members/',student)),/id="next-action-heading">My Next Action/);
   await verify(await get(memberApi),401);
   const actionApi='/api/member/action';
+  assert.equal(members.get(uid.alice).nickname,'alice [A]');
+  const captain=members.get(uid.command);
+  await verify(await post(command,{action:'member-details',values:{member:uid.command,name:'Tactical Bootneck'}},actionApi));
+  await verify(await post(command,{action:'member-rank',values:{member:uid.command,rank:'Captain'}},actionApi));
+  assert.equal(captain.nickname,'CPT Tactical Bootneck');
+  const seat={slot:'1-6:1',member:uid.command,previous:''};
+  await verify(await post(command,{action:'standing',values:seat},actionApi));
+  assert.equal(captain.nickname,'CPT Tactical Bootneck [1-6]');
+  await verify(await post(command,{action:'standing',values:{...seat,member:'',previous:uid.command}},actionApi));
+  assert.equal(captain.nickname,'CPT Tactical Bootneck');
   const pilotMember=members.get(uid.pilot);
   pilotMember.roles.cache.delete(rid.full);
   pilotMember.roles.cache.set(rid.prob,safeRole(rid.prob));

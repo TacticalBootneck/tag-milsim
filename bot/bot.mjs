@@ -1164,7 +1164,10 @@ let directoryRetryAt = 0;
 const namesChangedDuringSync = new Map();
 
 function directoryMember(member) {
-  return {name:member.displayName,roles:[...member.roles.cache.keys()].sort()};
+  const managedName=desiredTagNickname(member,true);
+  const name=managedName && member.nickname===managedName
+    ? member.user.globalName || member.user.username : member.displayName;
+  return {name,roles:[...member.roles.cache.keys()].sort()};
 }
 function rememberDiscordMember(member) {
   if (member.guild.id!==TAG_TEST_SERVER_ID || member.user.bot || member.pending) return;
@@ -1209,12 +1212,15 @@ async function refreshDiscordMemberNames(guild) {
   directorySync = (async()=>{
     const names = {};
     const roles = {};
+    const nicknames = [];
     for await (const page of discordMemberPages(guild)) {
       for (const member of page.values()) {
         if (!member.pending && !member.user.bot) {
           const row=directoryMember(member);
           names[member.id]=row.name;
           roles[member.id]=row.roles;
+          const nickname=desiredTagNickname(member,true);
+          if (nickname && member.nickname!==nickname && canSyncNickname(guild,member)) nicknames.push(member.id);
         }
       }
     }
@@ -1223,6 +1229,7 @@ async function refreshDiscordMemberNames(guild) {
       else { delete names[id]; delete roles[id]; }
     }
     saveSunday({...sundayData,discordMemberNames:names,discordMemberRoles:roles,discordMemberNamesAt:Date.now()});
+    void reconcileNicknames(guild,nicknames);
   })().catch(error=>{
     directoryRetryAt=Date.now()+60_000;
     console.error('Discord member directory sync failed:',error.code ?? '',error.message);
@@ -1233,21 +1240,36 @@ async function refreshDiscordMemberNames(guild) {
   return directorySync;
 }
 
+function desiredTagNickname(member, managedOnly = false) {
+  const details = sundayData.memberDetails?.[member.id];
+  const slot = Object.entries(sundayData.standing).find(([key,id])=>{
+    if (id!==member.id) return false;
+    const [group,number]=key.split(':');
+    const element=rosterGroups[group];
+    return element?.slots[Number(number)-1] && !element.archived && !element.removed?.includes(Number(number));
+  })?.[0];
+  if (managedOnly && !details?.displayName && !details?.rank && !slot) return null;
+  const name=details?.displayName || profiles[member.id]?.name || member.user.globalName || member.user.username;
+  const [group,number]=slot?.split(':')??[];
+  const position=group && (/^1-[1-6]$/.test(group)?group:rosterSlotCode(group,Number(number)));
+  return discordNickname(name,details?.rank,position);
+}
+
+function canSyncNickname(guild,member) {
+  return member.manageable && guild.members.me?.permissions?.has('ManageNicknames');
+}
+
 const nicknameUpdates = new Map();
 function syncDiscordNickname(guild, memberId) {
   const prior = nicknameUpdates.get(memberId) ?? Promise.resolve();
   const task = prior.then(async()=>{
     const member = await guild.members.fetch({user:memberId,force:true});
     if (!member || member.pending || member.user.bot) return false;
-    const details = sundayData.memberDetails?.[memberId];
-    const name = details?.displayName || profiles[memberId]?.name || member.user.globalName || member.user.username;
-    const slot = Object.entries(sundayData.standing).find(([key,id]) => id===memberId &&
-      !rosterGroups[key.split(':')[0]]?.archived)?.[0];
-    const [group,number] = slot?.split(':') ?? [];
-    const nickname = discordNickname(name, details?.rank, group ? rosterSlotCode(group,Number(number)) : '');
+    const nickname=desiredTagNickname(member);
     if (member.nickname===nickname) return true;
-    if (!member.manageable || !guild.members.me?.permissions.has('ManageNicknames')) return false;
-    await member.setNickname(nickname,'Sync TAG rank, display name and standing ZAP');
+    if (!canSyncNickname(guild,member)) return false;
+    const updated=await member.setNickname(nickname,'Sync TAG rank, display name and standing position');
+    rememberDiscordMember(updated);
     return true;
   }).catch(error=>{
     console.error('Discord nickname sync failed for '+memberId+':',error.code ?? '',error.message);
@@ -1259,9 +1281,25 @@ function syncDiscordNickname(guild, memberId) {
   return task;
 }
 
+let reconcilingNicknames = false;
+async function reconcileNicknames(guild,memberIds) {
+  if (reconcilingNicknames || !memberIds.length) return;
+  reconcilingNicknames = true;
+  try {
+    for (const id of memberIds) await syncDiscordNickname(guild,id);
+  } finally {
+    reconcilingNicknames = false;
+  }
+}
+
+function syncStandingNicknames(guild, previous, current) {
+  const ids=[...new Set([previous,current].filter(Boolean))];
+  return Promise.all(ids.map(id=>syncDiscordNickname(guild,id)));
+}
+
 async function nicknameResult(guild, memberId, message) {
   return message+(await syncDiscordNickname(guild,memberId)
-    ? ' Discord nickname synced.' : ' Discord nickname could not be synced. Check Manage Nicknames and the bot’s role position.');
+    ? ' Discord nickname synced.' : ' Discord nickname could not be synced. Check Manage Nicknames and the bot’s role position. The server owner sets their own nickname.');
 }
 
 function setTagName(memberId, displayName, actor) {
@@ -1439,6 +1477,7 @@ async function handleSunday(interaction) {
     if (member) next[key] = member.id;
     else delete next[key];
     saveSunday({ ...sundayData, standing: next });
+    void syncStandingNicknames(interaction.guild,assignments[key],member?.id);
     void refreshStandingRoster();
   }
   let invitation = '';
@@ -1540,7 +1579,9 @@ async function handleStandingPicker(interaction) {
     const memberId = action === 'save' ? draft.memberId : undefined;
     const updated = updateStandingSeat(sundayData.standing, key, memberId);
     if (!updated) return reply('That member already has a standing seat. Clear their existing seat first if you’re moving them.');
+    const previous=sundayData.standing[key];
     saveSunday({ ...sundayData, standing: updated });
+    void syncStandingNicknames(interaction.guild,previous,memberId);
     void refreshStandingRoster();
     draft.memberId = undefined;
     return interaction.update({ ...standingCard(draft), content: memberId ? 'Standing assignment saved.' : 'Standing slot cleared.' });
@@ -3498,8 +3539,7 @@ function startWebsiteBridge(guild) {
         if (!standing) return send(409, 'This member already holds another standing slot. Clear it first.');
         saveSunday({ ...sundayData, standing });
         void refreshStandingRoster();
-        const affected=[...new Set([values.previous,target?.id].filter(Boolean))];
-        const synced=await Promise.all(affected.map(id=>syncDiscordNickname(guild,id)));
+        const synced=await syncStandingNicknames(guild,values.previous,target?.id);
         return send(200,'Standing roster updated.'+(synced.includes(false)?' A Discord nickname could not be synced. Check bot permissions.':''));
       }
       if (action === 'training') {
