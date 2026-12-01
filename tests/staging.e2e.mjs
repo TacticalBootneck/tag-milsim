@@ -530,7 +530,10 @@ try {
   const joinDms=(password)=>captures.dms.filter(item=>item.message.embeds?.[0]?.fields?.some(field=>field.value===password));
   assert.deepEqual(joinDms('fixture-s1-join').map(item=>item.id),[uid.student]);
   assert.equal(joinDms('fixture-s2-join').length,0);
-  assert.ok(joinChannels.every(id=>captures.channels.some(item=>item.id===id)));
+  const joinCards=joinChannels.map(id=>captures.channels.find(item=>item.id===id)?.message);
+  assert.deepEqual(joinCards.map(card=>card?.embeds?.[0]?.title),['Camp Forge | TAG Training Server','TAG Operations Server']);
+  assert.ok(joinCards.every(card=>card.content===null));
+  assert.deepEqual(joinDms('fixture-s1-join')[0].message.embeds[0].fields.map(field=>field.name),['Join password']);
   assert.ok(!JSON.stringify(captures.channels.filter(item=>joinChannels.includes(item.id))).includes('fixture-s1-join'));
   const reminderClock=clock;
   clock=wall;

@@ -2652,8 +2652,8 @@ async function notifyStaffAttendanceMilestones() {
 }
 
 const tagGameServers = {
-  s1:{ label:'S1 · Camp Forge | TAG Training Server', endpoint:'37.187.135.206:2001', channel:'1572637471605522563' },
-  s2:{ label:'S2 · TAG Operations Server', endpoint:'37.187.135.206:2002', channel:'1572634026144043138' },
+  s1:{ label:'Camp Forge | TAG Training Server', channel:'1572637471605522563' },
+  s2:{ label:'TAG Operations Server', channel:'1572634026144043138' },
 };
 const ampJoinFeed = process.env.TAG_AMP_JOIN_FEED || '/run/tag-amp-join/servers.json';
 
@@ -2673,9 +2673,8 @@ function trainingJoinEligible(event, memberId) {
 }
 
 function joinDetails(key, password) {
-  const {label,endpoint}=tagGameServers[key];
-  return { embeds:[{title:label,fields:[
-    {name:'Game address',value:endpoint},
+  const {label}=tagGameServers[key];
+  return { embeds:[{title:label,color:0x507747,fields:[
     {name:'Join password',value:password || 'No password set'},
   ]}], allowedMentions:safeMentions };
 }
@@ -2697,7 +2696,7 @@ async function showGameJoinDetails(interaction,key) {
 async function refreshGameServerPosts(guild, feed) {
   for (const [key,server] of Object.entries(tagGameServers)) {
     const active=feed?.[key];
-    const revision=active?.process??'unavailable';
+    const revision='embed-v1:'+(active?.process??'unavailable');
     const previous=sundayData.gameServerCards?.[key];
     if (previous?.revision===revision) continue;
     try {
@@ -2705,8 +2704,8 @@ async function refreshGameServerPosts(guild, feed) {
       if (!channel?.isSendable()||channel.guildId!==guild.id) continue;
       const row=new ActionRowBuilder().addComponents(new ButtonBuilder()
         .setCustomId('tag:join:'+key).setLabel('Get current join details').setStyle(ButtonStyle.Primary));
-      const body={content:'**'+server.label+'**\nGame address: `'+server.endpoint+'`\n'+
-        (active?'Use the button for the current password.':'Join details are temporarily unavailable.'),
+      const body={content:null,embeds:[{title:server.label,color:active?0x507747:0x687279,
+        ...(active?{}:{description:'Join details are temporarily unavailable.'})}],
         components:[row],allowedMentions:safeMentions};
       let message;
       if (previous?.id) {
