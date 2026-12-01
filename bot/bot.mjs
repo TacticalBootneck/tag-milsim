@@ -939,7 +939,7 @@ async function handleRecruitForm(interaction) {
     setTagName(id, profile.name, id);
     profileDrafts.delete(id);
     const components = [];
-    if (outcome.reserve || !outcome.canBook) components.push(privateLink('Go to Recruit Help', RECRUIT_HELP_CHANNEL_ID));
+    components.push(privateLink('Go to Recruit Help', RECRUIT_HELP_CHANNEL_ID));
     if (outcome.canBook) components.push(privateLink('Book Basic Training', BASIC_TRAINING_CHANNEL_ID));
     components.push(new ActionRowBuilder().addComponents(new ButtonBuilder()
       .setCustomId('tag:edit-name').setLabel('Edit TAG display name').setStyle(ButtonStyle.Secondary)));
@@ -955,7 +955,7 @@ async function handleRecruitForm(interaction) {
         { name: 'TAG display name', value: profile.name },
         { name: 'Unit interests', value: interestLabels(profile) },
         { name: 'Training route', value: trainingPath(profile) },
-        { name: 'Next step', value: next },
+        { name: 'Next step', value: next + '\nIf the listed sessions don’t suit you, share your availability in Recruit Help. The training team can see whether they can arrange another time.' },
       ],
     }] });
   } finally {
@@ -973,8 +973,8 @@ async function welcomeRecruit(member) {
     return;
   }
   await member.send({
-    content: 'Welcome to TAG MILSIM. Complete your recruit profile in Start Here.',
-    components: [privateLink('Open Start Here', START_HERE_CHANNEL_ID)],
+    content: 'Welcome to TAG MILSIM. Complete your recruit profile in Start Here, then book Basic Training T1. If the listed sessions don’t suit you, share your availability in Recruit Help so the training team can see whether they can arrange another time.',
+    components: [privateLink('Open Start Here', START_HERE_CHANNEL_ID), privateLink('Recruit Help', RECRUIT_HELP_CHANNEL_ID)],
   }).catch(() => {});
 }
 
@@ -3042,32 +3042,33 @@ function applyApprovedLeave(id, event) {
 }
 
 const eventReminders = [[5,'5m'],[15,'15m'],[60,'1h'],[360,'6h'],[720,'12h'],[1440,'24h']];
-function reminderState(kind,id,memberId) {
+function reminderState(kind,id,memberId,feed) {
   const event=(kind==='training'?sessions:sundayData.events)[id];
   if (!event || event.archivedAt || event.cancelledAt || event.start<=Date.now()) return null;
   const phase=eventReminders.find(([minutes])=>event.start-Date.now()<=minutes*60_000)?.[1];
   if (!phase) return null;
   const key=memberId+':'+event.start+':'+phase;
-  if (event.startReminders?.[key]) return null;
+  const serverKey=kind==='training'||event.type==='training'?'s1':'s2';
+  const active=feed?.[serverKey];
+  const delivered=event.startReminders?.[key];
+  const followUp=delivered==='awaiting_password';
+  if (delivered && (!followUp || typeof active?.password!=='string')) return null;
   if (kind==='training') {
     if (!event.messageId || !event.bookings?.[memberId] || coveredByLeave(event,memberId) ||
         phase==='24h' && event.reminders?.[memberId+':24h'] || phase==='1h' && event.reminders?.[memberId+':1h']) return null;
-    return {event,phase,key,channel:trainingChannelId(event),post:event.messageId};
+    return {event,phase,key,followUp,serverKey,active,channel:trainingChannelId(event),post:event.messageId};
   }
   if (!event.postId || hasApprovedLeave(event,memberId) || phase==='1h' && event.opReminders?.[memberId]) return null;
   const slot=Object.entries(event.seats).find(([,seat])=>seat.memberId===memberId&&seat.status==='confirmed')?.[0];
-  return slot ? {event,phase,key,channel:event.postChannelId??UPCOMING_OPS_CHANNEL_ID,post:event.postId,slot} : null;
+  return slot ? {event,phase,key,followUp,serverKey,active,channel:event.postChannelId??UPCOMING_OPS_CHANNEL_ID,post:event.postId,slot} : null;
 }
 async function sendEventReminder(kind,id,memberId) {
-  if (!reminderState(kind,id,memberId)) return;
   const user=await client.users.fetch(memberId).catch(()=>null);
-  const current=reminderState(kind,id,memberId);
+  const current=reminderState(kind,id,memberId,getGameJoinFeed());
   if (!user || user.bot || !current) return;
-  const {event,phase,key,channel,post,slot}=current;
+  const {event,phase,key,channel,post,slot,followUp,serverKey,active}=current;
   const location=channel&&post?'\nhttps://discord.com/channels/'+TAG_TEST_SERVER_ID+'/'+channel+'/'+post:'';
-  const serverKey=kind==='training'||event.type==='training'?'s1':'s2';
   const server=tagGameServers[serverKey];
-  const active=getGameJoinFeed()?.[serverKey];
   const details=typeof active?.password==='string' ? joinDetails(serverKey,active.password)
     : typeof active?.configured==='string' ? joinDetails(serverKey,active.configured,true) : {
     embeds:[{title:server.label,description:active?.state==='offline'
@@ -3075,11 +3076,11 @@ async function sendEventReminder(kind,id,memberId) {
       : 'The current password is unavailable.'}],
     allowedMentions:safeMentions,
   };
-  let result='sent';
+  let result=typeof active?.password==='string'?'sent':'awaiting_password';
   try {
-    await user.send({...details,content:'**'+(event.title||event.type)+'** starts <t:'+Math.floor(event.start/1000)+':R> (reminder '+phase+').'
+    await user.send({...details,content:followUp?'Current game server details for **'+(event.title||event.type)+'**'+location:'**'+(event.title||event.type)+'** starts <t:'+Math.floor(event.start/1000)+':R> (reminder '+phase+').'
       +(slot?'\nYour slot: '+sundaySeatLabel(slot):'')+location+'\nLatest join details: <#'+server.channel+'>',
-      nonce:createHash('sha256').update('start:'+kind+':'+id+':'+key).digest('hex').slice(0,25),enforceNonce:true});
+      nonce:createHash('sha256').update((followUp?'join-follow-up:':'start:')+kind+':'+id+':'+key).digest('hex').slice(0,25),enforceNonce:true});
   } catch (error) {
     if (error.code!==50007) { console.warn('Event reminder delivery failed:',error.code??error.name); return; }
     result='dm_unavailable';
@@ -3096,12 +3097,13 @@ async function sendDueEventReminders() {
   reminderTickBusy=true;
   try {
     const due=[];
+    const feed=getGameJoinFeed();
     for (const [kind,events] of [['sunday',sundayData.events],['training',sessions]]) {
       for (const [id,event] of Object.entries(events)) {
         if (event.start<=Date.now()||event.start-Date.now()>86_400_000) continue;
         const members=kind==='training'?Object.keys(event.bookings??{}):
           [...new Set(Object.values(event.seats??{}).filter(seat=>seat.memberId&&seat.status==='confirmed').map(seat=>seat.memberId))];
-        for (const member of members) if (reminderState(kind,id,member)) due.push({kind,id,member,start:event.start});
+        for (const member of members) if (reminderState(kind,id,member,feed)) due.push({kind,id,member,start:event.start});
       }
     }
     due.sort((a,b)=>a.start-b.start);
@@ -3185,8 +3187,76 @@ async function notifyProbation(memberId) {
 
 const commandGuide = new SlashCommandBuilder().setName('commands').setDescription('Show TAG bot commands and what they do.');
 const postingTestCommand = new SlashCommandBuilder().setName('basic-training-test').setDescription('Check that the bot can post in Basic Training.');
+const voteUrl = 'https://milsimunits.com/unit/tactical-activities-group-tag';
+const votePath = new URL('./vote-reminders.json', import.meta.url);
+const voteTemp = new URL('./vote-reminders.json.tmp', import.meta.url);
+const voteTime = new Intl.DateTimeFormat('en-GB', {timeZone:'Europe/London', hour:'2-digit', hourCycle:'h23'});
+const voteCommand = new SlashCommandBuilder().setName('vote').setDescription('Vote for TAG or manage daily voting reminders.')
+  .addSubcommand(command=>command.setName('link').setDescription('Get the TAG voting link.'))
+  .addSubcommand(command=>command.setName('subscribe').setDescription('Receive a daily TAG voting reminder by DM.'))
+  .addSubcommand(command=>command.setName('unsubscribe').setDescription('Stop receiving TAG voting reminder DMs.'));
+
+function voteSubscriptions() {
+  try { return JSON.parse(readFileSync(votePath,'utf8')); }
+  catch (error) { if (error.code==='ENOENT') return {}; throw error; }
+}
+
+function saveVoteSubscriptions(subscriptions) {
+  writeFileSync(voteTemp,JSON.stringify(subscriptions),{mode:0o600});
+  renameSync(voteTemp,votePath);
+}
+
+async function handleVote(interaction) {
+  const action=interaction.options.getSubcommand();
+  let content='Vote for TAG on MILSIM Units: '+voteUrl;
+  if (action!=='link') {
+    const subscriptions=voteSubscriptions();
+    if (action==='subscribe') subscriptions[interaction.user.id] ??= ukDate(Date.now());
+    else delete subscriptions[interaction.user.id];
+    saveVoteSubscriptions(subscriptions);
+    content=action==='subscribe'
+      ? 'Daily voting reminders are on. Your first DM is tomorrow from 18:00 UK time. Use /vote unsubscribe to stop.'
+      : 'Daily voting reminders are off.';
+  }
+  await interaction.reply({content,flags:ephemeral,allowedMentions:safeMentions});
+}
+
+let voteTickBusy=false;
+async function sendVoteReminders(guild) {
+  const now=Date.now();
+  if (voteTickBusy || Number(voteTime.format(now))<18) return;
+  voteTickBusy=true;
+  const day=ukDate(now);
+  try {
+    const due=Object.entries(voteSubscriptions()).filter(([,sent])=>sent!==day).slice(0,20);
+    for (const [id] of due) {
+      try {
+        const member=await guild.members.fetch({user:id,force:true});
+        const subscriptions=voteSubscriptions();
+        if (!Object.hasOwn(subscriptions,id) || subscriptions[id]===day) continue;
+        if (member.pending || member.user.bot) continue;
+        await member.send({content:'Daily reminder to vote for TAG on MILSIM Units: '+voteUrl+
+          '\nUse /vote unsubscribe in TAG Discord to stop these reminders.',allowedMentions:safeMentions,
+          nonce:createHash('sha256').update('vote:'+id+':'+day).digest('hex').slice(0,25),enforceNonce:true});
+        const latest=voteSubscriptions();
+        if (Object.hasOwn(latest,id)) {
+          latest[id]=day;
+          saveVoteSubscriptions(latest);
+        }
+      } catch (error) {
+        if ([10007,50007].includes(error.code)) {
+          const latest=voteSubscriptions();
+          if (error.code===10007) delete latest[id];
+          else if (Object.hasOwn(latest,id)) latest[id]=day;
+          saveVoteSubscriptions(latest);
+        } else console.warn('TAG voting reminder delivery failed:',error.code??error.name);
+      }
+    }
+  } finally { voteTickBusy=false; }
+}
+
 const registeredCommands = [
-  trainingCommand, onboardingCommand, sundayCommand, workflowsCommand, commandGuide, postingTestCommand,
+  trainingCommand, onboardingCommand, sundayCommand, workflowsCommand, commandGuide, postingTestCommand, voteCommand,
 ];
 
 function commandGuidePost() {
@@ -3195,7 +3265,7 @@ function commandGuidePost() {
     ['Recruitment', [onboardingCommand]],
     ['Sunday operations and platoon training', [sundayCommand]],
     ['Specialist training and personnel', [workflowsCommand]],
-    ['Help', [commandGuide]],
+    ['Help', [commandGuide, voteCommand]],
   ].flatMap(([name, builders]) => {
     const lines = builders.flatMap(builder => {
       const command = builder.toJSON();
@@ -3227,6 +3297,9 @@ client.once(Events.ClientReady, async () => {
     const syncNames = () => { void refreshDiscordMemberNames(guild); };
     syncNames();
     setInterval(syncNames,5*60_000).unref();
+    const voteTick=()=>sendVoteReminders(guild).catch(error=>console.warn('TAG voting reminders failed:',error.code??error.name));
+    void voteTick();
+    setInterval(voteTick,60_000).unref();
     const tick = () => workflowTick(guild).catch(error=>console.error('TAG workflow maintenance failed:',error.message));
     const syncVoice = voiceWorker(guild, TRAINING_CADRE_ROLE_ID, () => eventRooms(
       [['training', sessions], ['sunday', sundayData.events]], Date.now(),
@@ -3280,6 +3353,8 @@ client.on(Events.InteractionCreate, async interaction => {
   try {
     if (interaction.isButton() && /^tag:join:s[12]$/.test(interaction.customId)) {
       await showGameJoinDetails(interaction,interaction.customId.split(':')[2]);
+    } else if (interaction.isChatInputCommand() && interaction.commandName === 'vote') {
+      await handleVote(interaction);
     } else if (interaction.isChatInputCommand() && interaction.commandName === 'commands') {
       await interaction.reply({ ...commandGuidePost(), flags: ephemeral });
     } else if ((interaction.isButton() || interaction.isStringSelectMenu() || interaction.isRoleSelectMenu())
