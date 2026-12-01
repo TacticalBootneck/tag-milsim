@@ -3062,13 +3062,22 @@ async function sendEventReminder(kind,id,memberId) {
   if (!user || user.bot || !current) return;
   const {event,phase,key,channel,post,slot}=current;
   const location=channel&&post?'\nhttps://discord.com/channels/'+TAG_TEST_SERVER_ID+'/'+channel+'/'+post:'';
+  const serverKey=kind==='training'||event.type==='training'?'s1':'s2';
+  const server=tagGameServers[serverKey];
+  const active=getGameJoinFeed()?.[serverKey];
+  const details=typeof active?.password==='string' ? joinDetails(serverKey,active.password) : {
+    embeds:[{title:server.label,description:active?.state==='offline'
+      ? 'Server is offline. The current password is unavailable.'
+      : 'The current password is unavailable.'}],
+    allowedMentions:safeMentions,
+  };
   let result='sent';
   try {
-    await user.send({content:'**'+(event.title||event.type)+'** starts <t:'+Math.floor(event.start/1000)+':R> (reminder '+phase+').'
-      +(slot?'\nYour slot: '+sundaySeatLabel(slot):'')+location,allowedMentions:safeMentions,
+    await user.send({...details,content:'**'+(event.title||event.type)+'** starts <t:'+Math.floor(event.start/1000)+':R> (reminder '+phase+').'
+      +(slot?'\nYour slot: '+sundaySeatLabel(slot):'')+location+'\nLatest join details: <#'+server.channel+'>',
       nonce:createHash('sha256').update('start:'+kind+':'+id+':'+key).digest('hex').slice(0,25),enforceNonce:true});
   } catch (error) {
-    if (error.code!==50007) { console.warn('Event reminder delivery failed:',error.message); return; }
+    if (error.code!==50007) { console.warn('Event reminder delivery failed:',error.code??error.name); return; }
     result='dm_unavailable';
   }
   const latest=(kind==='training'?sessions:sundayData.events)[id];

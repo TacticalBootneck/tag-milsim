@@ -504,14 +504,25 @@ try {
   assert.ok(captures.dms.some(item=>item.id===uid.ordinary&&item.message.content?.includes('formal warning')||
     item.id===uid.ordinary&&item.message.content?.includes('Formal warning')));
 
+  const publishJoinFeed=(opsRunning=true)=>writeFileSync(joinFeedPath,JSON.stringify({updatedAt:clock,servers:{
+    s1:{process:'test-s1',password:'fixture-s1-join'},...(opsRunning?{s2:{process:'test-s2',password:'fixture-s2-join'}}:{}),
+  },status:{s1:'join details ready',s2:opsRunning?'join details ready':'no matching running Reforger process'},players:{s1:0,...(opsRunning?{s2:7}:{})}}));
   // All six event reminder phases, repeated tick, and exclusion of LOA/awaiting confirmation.
   const remind=ticks.get(20000).at(-1);
   for (const minutes of [1440,720,360,60,15,5]) {
     clock=start-minutes*60000;
+    publishJoinFeed(minutes!==1440);
     remind(); await delay(50); remind(); await delay(30);
   }
   const reminders=captures.dms.filter(item=>item.message.content?.includes('(reminder '));
   assert.equal(reminders.filter(item=>item.id===uid.alice).length,12);
+  const trainingReminders=reminders.filter(item=>item.message.embeds?.[0]?.title==='Camp Forge | TAG Training Server');
+  assert.equal(trainingReminders.length,6);
+  assert.ok(trainingReminders.every(item=>item.message.embeds[0].fields[0].value==='fixture-s1-join'));
+  const opsReminders=reminders.filter(item=>item.message.embeds?.[0]?.title==='TAG Operations Server');
+  assert.equal(opsReminders.length,6);
+  assert.match(opsReminders[0].message.embeds[0].description,/offline/);
+  assert.ok(opsReminders.slice(1).every(item=>item.message.embeds[0].fields[0].value==='fixture-s2-join'));
   assert.equal(reminders.filter(item=>item.id===uid.ordinary||item.id===uid.bravo).length,0);
   assert.deepEqual(new Set(reminders.map(item=>item.message.content.match(/\(reminder ([^)]+)/)[1])),new Set(['24h','12h','6h','1h','15m','5m']));
   const studentActor=members.get(uid.student);
@@ -520,14 +531,11 @@ try {
     guildId:everyone,member:studentActor,user:studentActor.user,message:{id:upcomingCourse.messageId,edit:async()=>{}},
     deferReply:async()=>{},editReply:async()=>{},
   });
-  const publishJoinFeed=(opsRunning=true)=>writeFileSync(joinFeedPath,JSON.stringify({updatedAt:clock,servers:{
-    s1:{process:'test-s1',password:'fixture-s1-join'},...(opsRunning?{s2:{process:'test-s2',password:'fixture-s2-join'}}:{}),
-  },status:{s1:'join details ready',s2:opsRunning?'join details ready':'no matching running Reforger process'},players:{s1:0,...(opsRunning?{s2:7}:{})}}));
   const gameWorkflow=ticks.get(30000)[0];
   publishJoinFeed(false);
   gameWorkflow(); await delay(70);
   gameWorkflow(); await delay(70);
-  const joinDms=(password)=>captures.dms.filter(item=>item.message.embeds?.[0]?.fields?.some(field=>field.value===password));
+  const joinDms=(password)=>captures.dms.filter(item=>!item.message.content?.includes('(reminder ')&&item.message.embeds?.[0]?.fields?.some(field=>field.value===password));
   assert.deepEqual(joinDms('fixture-s1-join').map(item=>item.id),[uid.student]);
   assert.equal(joinDms('fixture-s2-join').length,0);
   const joinCards=joinChannels.map(id=>captures.channels.find(item=>item.id===id)?.message);
