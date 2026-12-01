@@ -1,7 +1,9 @@
 """Export only effective game join passwords from the two local AMP instances."""
+import grp
 import json
 import os
 import pathlib
+import sys
 import tempfile
 import time
 
@@ -66,7 +68,11 @@ def main():
     except (OSError, ValueError):
         previous = {}
     servers = {}
-    for key, processes in active_servers().items():
+    status = {}
+    matches = active_servers()
+    for key in INSTANCES:
+        processes = matches.get(key, [])
+        status[key] = 'no matching running Reforger process' if not processes else 'multiple matching Reforger processes'
         if len(processes) != 1:
             continue
         pid, start, config = processes[0]
@@ -75,18 +81,37 @@ def main():
             password = read_applied(config, start, previous.get(key, {}), identity)
             if password is not None:
                 servers[key] = {"process": identity, "password": password}
+                status[key] = 'join details ready'
+            else:
+                status[key] = 'saved config is newer than the running process, or the join password is invalid'
         except (OSError, ValueError, KeyError, TypeError):
-            continue
+            status[key] = 'could not read the game config'
     with tempfile.NamedTemporaryFile(dir=FEED.parent, delete=False, mode="w") as file:
         path = pathlib.Path(file.name)
         try:
-            json.dump({"updatedAt": int(time.time() * 1000), "servers": servers}, file)
+            json.dump({"updatedAt": int(time.time() * 1000), "servers": servers, "status": status}, file)
             file.flush()
+            os.fchown(file.fileno(), -1, grp.getgrnam('ubuntu').gr_gid)
             os.fchmod(file.fileno(), 0o640)
             path.replace(FEED)
         finally:
             path.unlink(missing_ok=True)
 
 
+def show_status():
+    try:
+        feed = json.loads(FEED.read_text())
+        if abs(int(time.time() * 1000) - feed["updatedAt"]) >= 90_000:
+            print("TAG AMP join feed is stale.")
+            return
+        for key in INSTANCES:
+            print(f"{key.upper()}: {feed.get('status', {}).get(key, 'state unavailable')}")
+    except (OSError, ValueError, KeyError, TypeError):
+        print("TAG bot account could not read the local join feed.")
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--status"]:
+        show_status()
+    else:
+        main()

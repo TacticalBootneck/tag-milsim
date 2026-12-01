@@ -14,9 +14,10 @@ Description=Publish applied TAG game join details locally
 [Service]
 Type=oneshot
 User=amp
-Group=ubuntu
+Group=amp
+SupplementaryGroups=ubuntu
 RuntimeDirectory=tag-amp-join
-RuntimeDirectoryMode=0750
+RuntimeDirectoryMode=0711
 RuntimeDirectoryPreserve=yes
 ExecStart=/usr/bin/python3 /usr/local/lib/tag-amp-join-feed.py
 ProtectSystem=strict
@@ -38,4 +39,4 @@ EOF
 systemctl daemon-reload
 systemctl start tag-amp-join-feed.service
 systemctl enable --now tag-amp-join-feed.timer
-echo 'TAG AMP join feed enabled.'
+runuser -u ubuntu -- /usr/bin/python3 /usr/local/lib/tag-amp-join-feed.py --status
