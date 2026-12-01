@@ -2669,7 +2669,7 @@ function getGameJoinFeed() {
         :status==='no matching running Reforger process'?'offline'
         :status?'running':'unknown';
       const count=feed.players?.[key];
-      return [key,{...active,state,players:Number.isInteger(count)&&count>=0&&count<=255?count:null}];
+      return [key,{...active,state,configured:state==='offline'?feed.configured?.[key]:undefined,players:Number.isInteger(count)&&count>=0&&count<=255?count:null}];
     }));
   } catch {
     return null;
@@ -2682,9 +2682,10 @@ function trainingJoinEligible(event, memberId) {
     event.bookings?.[memberId]==='recruit' && !coveredByLeave(event,memberId);
 }
 
-function joinDetails(key, password) {
+function joinDetails(key, password, offline = false) {
   const {label}=tagGameServers[key];
-  return { embeds:[{title:label,color:0x507747,fields:[
+  return { embeds:[{title:label,color:0x507747,
+    ...(offline?{description:'Server offline. This is the saved password for its next start.'}:{}),fields:[
     {name:'Join password',value:password || 'No password set'},
   ]}], allowedMentions:safeMentions };
 }
@@ -2699,7 +2700,8 @@ async function showGameJoinDetails(interaction,key) {
     : has(PROBATIONARY_ROLE_ID)||has(SUNDAY_MEMBER_ROLE_ID)));
   if (!eligible) return interaction.editReply(key==='s1'?'Training details open 24 hours before your booked Basic Training T1 session.':'Operations details are available to probationary and full TAG members.');
   const active=getGameJoinFeed()?.[key];
-  if (active?.state==='offline') return interaction.editReply(tagGameServers[key].label+' is offline.');
+  if (active?.state==='offline') return interaction.editReply(typeof active.configured==='string'
+    ? joinDetails(key,active.configured,true) : tagGameServers[key].label+' is offline.');
   return interaction.editReply(typeof active?.password==='string'
     ? joinDetails(key,active.password) : 'Current join details are unavailable. Please contact TAG staff.');
 }
@@ -3066,7 +3068,8 @@ async function sendEventReminder(kind,id,memberId) {
   const serverKey=kind==='training'||event.type==='training'?'s1':'s2';
   const server=tagGameServers[serverKey];
   const active=getGameJoinFeed()?.[serverKey];
-  const details=typeof active?.password==='string' ? joinDetails(serverKey,active.password) : {
+  const details=typeof active?.password==='string' ? joinDetails(serverKey,active.password)
+    : typeof active?.configured==='string' ? joinDetails(serverKey,active.configured,true) : {
     embeds:[{title:server.label,description:active?.state==='offline'
       ? 'Server is offline. The current password is unavailable.'
       : 'The current password is unavailable.'}],

@@ -45,6 +45,19 @@ def active_servers():
     return matches
 
 
+def read_password(config):
+    with config.open() as file:
+        before = os.fstat(file.fileno())
+        data = json.load(file)
+        after = config.stat()
+        if (before.st_ino, before.st_mtime_ns, before.st_size) != (after.st_ino, after.st_mtime_ns, after.st_size):
+            raise ValueError("Config changed while reading")
+    join = data["game"]["password"]
+    if not isinstance(join, str) or len(join) > 128 or any(ord(c) < 32 for c in join):
+        raise ValueError("Invalid join password")
+    return join, before.st_mtime_ns
+
+
 def read_applied(config, start, previous, identity):
     if previous.get("process") == identity and isinstance(previous.get("password"), str):
         return previous["password"]
@@ -52,16 +65,8 @@ def read_applied(config, start, previous, identity):
     # started with that file instead of publishing the pending value.
     boot_ns = time.time_ns() - time.clock_gettime_ns(time.CLOCK_BOOTTIME)
     start_ns = boot_ns + start * 1_000_000_000 // TICKS
-    with config.open() as file:
-        before = os.fstat(file.fileno())
-        if before.st_mtime_ns > start_ns:
-            return None
-        data = json.load(file)
-        after = config.stat()
-        if (before.st_ino, before.st_mtime_ns) != (after.st_ino, after.st_mtime_ns):
-            return None
-    join = data["game"]["password"]
-    return join if isinstance(join, str) and len(join) <= 128 and not any(ord(c) < 32 for c in join) else None
+    password, modified = read_password(config)
+    return password if modified <= start_ns else None
 
 
 def player_count(config):
@@ -101,10 +106,17 @@ def main():
     servers = {}
     status = {}
     players = {}
+    configured = {}
     matches = active_servers()
     for key in INSTANCES:
         processes = matches.get(key, [])
         status[key] = 'no matching running Reforger process' if not processes else 'multiple matching Reforger processes'
+        if not processes:
+            try:
+                password, _ = read_password(BASE / INSTANCES[key] / "arma-reforger/1874900/Configs/serverconfig.json")
+                configured[key] = password
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
         if len(processes) != 1:
             continue
         pid, start, config = processes[0]
@@ -127,7 +139,7 @@ def main():
     with tempfile.NamedTemporaryFile(dir=FEED.parent, delete=False, mode="w") as file:
         path = pathlib.Path(file.name)
         try:
-            json.dump({"updatedAt": int(time.time() * 1000), "servers": servers, "status": status, "players": players}, file)
+            json.dump({"updatedAt": int(time.time() * 1000), "servers": servers, "status": status, "players": players, "configured": configured}, file)
             file.flush()
             os.fchown(file.fileno(), -1, grp.getgrnam('ubuntu').gr_gid)
             os.fchmod(file.fileno(), 0o640)

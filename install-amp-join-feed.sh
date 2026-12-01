@@ -30,7 +30,7 @@ Description=Refresh applied TAG game join details
 
 [Timer]
 OnBootSec=10s
-OnUnitActiveSec=15s
+OnUnitInactiveSec=15s
 AccuracySec=2s
 
 [Install]
@@ -38,5 +38,6 @@ WantedBy=timers.target
 EOF
 systemctl daemon-reload
 systemctl start tag-amp-join-feed.service
-systemctl enable --now tag-amp-join-feed.timer
+systemctl enable tag-amp-join-feed.timer
+systemctl restart tag-amp-join-feed.timer
 runuser -u ubuntu -- /usr/bin/python3 /usr/local/lib/tag-amp-join-feed.py --status
