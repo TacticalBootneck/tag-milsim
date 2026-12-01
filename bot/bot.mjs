@@ -1,3 +1,4 @@
+import { eventRooms, voiceWorker } from './event-voice.mjs';
 import { nextTrainingOccurrence } from './training-repeat.mjs';
 import { defaultSpecialties } from './unit-specialties.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -3224,6 +3225,12 @@ client.once(Events.ClientReady, async () => {
     syncNames();
     setInterval(syncNames,5*60_000).unref();
     const tick = () => workflowTick(guild).catch(error=>console.error('TAG workflow maintenance failed:',error.message));
+    const syncVoice = voiceWorker(guild, TRAINING_CADRE_ROLE_ID, () => eventRooms(
+      [['training', sessions], ['sunday', sundayData.events]], Date.now(),
+      (kind, event, member) => kind === 'training' ? coveredByLeave(event, member) : hasApprovedLeave(event, member)));
+    const refreshVoice = () => syncVoice().catch(error => console.warn('TAG event voice sync failed:', error.message));
+    void refreshVoice();
+    setInterval(refreshVoice, 15_000).unref();
     startWebsiteBridge(guild);
     tick();
     setInterval(tick,30_000).unref();
