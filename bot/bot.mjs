@@ -1220,7 +1220,7 @@ async function refreshDiscordMemberNames(guild) {
           names[member.id]=row.name;
           roles[member.id]=row.roles;
           const nickname=desiredTagNickname(member,true);
-          if (nickname && member.nickname!==nickname && canSyncNickname(guild,member)) nicknames.push(member.id);
+          if (nickname && member.nickname!==nickname) nicknames.push(member.id);
         }
       }
     }
@@ -1256,8 +1256,9 @@ function desiredTagNickname(member, managedOnly = false) {
   return discordNickname(name,details?.rank,zap,position);
 }
 
-function canSyncNickname(guild,member) {
-  return member.manageable && guild.members.me?.permissions?.has('ManageNicknames');
+async function botCanManageNicknames(guild) {
+  const bot=guild.members.me ?? await guild.members.fetchMe();
+  return Boolean(bot.permissions.has('ManageNicknames'));
 }
 
 const nicknameUpdates = new Map();
@@ -1268,7 +1269,7 @@ function syncDiscordNickname(guild, memberId) {
     if (!member || member.pending || member.user.bot) return false;
     const nickname=desiredTagNickname(member);
     if (member.nickname===nickname) return true;
-    if (!canSyncNickname(guild,member)) return false;
+    if (!await botCanManageNicknames(guild) || !member.manageable) return false;
     const updated=await member.setNickname(nickname,'Sync TAG rank, display name and standing position');
     rememberDiscordMember(updated);
     return true;
@@ -1287,7 +1288,15 @@ async function reconcileNicknames(guild,memberIds) {
   if (reconcilingNicknames || !memberIds.length) return;
   reconcilingNicknames = true;
   try {
-    for (const id of memberIds) await syncDiscordNickname(guild,id);
+    if (!await botCanManageNicknames(guild)) {
+      console.warn('TAG nickname sync blocked: the bot lacks Manage Nicknames.');
+      return;
+    }
+    let synced=0;
+    for (const id of memberIds) if (await syncDiscordNickname(guild,id)) synced++;
+    console.info('TAG nickname sync: %d of %d pending nicknames synced. Remaining members may be above the bot or own the server.',synced,memberIds.length);
+  } catch (error) {
+    console.warn('TAG nickname sync could not check bot permissions:',error.code??'',error.message);
   } finally {
     reconcilingNicknames = false;
   }

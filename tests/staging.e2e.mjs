@@ -77,7 +77,9 @@ const channels=new Map([trainingChannel,specialistChannel,ordersChannel,privateC
 }]));
 const guild={id:everyone,name:'TAG staging',commands:{create:async()=>{}},channels:{fetch:async id=>id?channels.get(id):channels},
   roles:{everyone:safeRole(everyone),fetch:async id=>id?memberRoles.get(id):memberRoles,cache:memberRoles},
-  members:{me:{id:snow(230),permissions:{has:name=>name==='ManageNicknames'}},cache:members,list:async()=>members,fetch:async input=>{
+  members:{me:null,async fetchMe() {
+    return this.me={id:snow(230),permissions:{has:name=>name==='ManageNicknames'}};
+  },cache:members,list:async()=>members,fetch:async input=>{
     if (!input) return members;
     const member=members.get(typeof input==='string'?input:input.user);
     if (!member) { const error=new Error('Unknown member');error.code=10007;throw error; }
@@ -217,6 +219,7 @@ try {
   await verify(await get(memberApi),401);
   const actionApi='/api/member/action';
   assert.equal(members.get(uid.alice).nickname,'alice (A) [DEVGRU Alpha]');
+  assert.ok(guild.members.me);
   const captain=members.get(uid.command);
   await verify(await post(command,{action:'member-details',values:{member:uid.command,name:'Tactical Bootneck'}},actionApi));
   await verify(await post(command,{action:'member-rank',values:{member:uid.command,rank:'Captain'}},actionApi));
