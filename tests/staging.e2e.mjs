@@ -54,6 +54,7 @@ const snow=n=>String(123456789000000000n+BigInt(n));
 const rid={command:snow(1),cadre:snow(2),team:snow(3),squad:snow(4),gm:snow(5),t1:snow(6),t2:snow(7),heavy:snow(8),
   full:snow(9),prob:snow(10),recruit:snow(11),reserve:snow(12),seasoned:snow(13),veteran:snow(15),qualification:snow(14)};
 const uid={command:snow(101),alice:snow(102),bravo:snow(103),charlie:snow(104),pilot:snow(105),gm:snow(106),ordinary:snow(107),trainer:snow(108),student:snow(109)};
+const joinChannels=['1572637471605522563','1572634026144043138'];
 const everyone=snow(201), trainingChannel=snow(202), specialistChannel=snow(203), ordersChannel=snow(204), privateChannel=snow(205);
 const rolesByUser={command:[rid.command,rid.full],alice:[rid.team,rid.full],bravo:[rid.team,rid.full],
   charlie:[rid.squad,rid.full],pilot:[rid.full],gm:[rid.gm,rid.full],ordinary:[rid.full],
@@ -70,7 +71,7 @@ let sent=300;
 const safeRole=id=>({id,editable:true,managed:false,permissions:{bitfield:0n,has:()=>false}});
 const members=new Map();
 const memberRoles=new Map(Object.values(rid).map(id=>[id,safeRole(id)]));
-const channels=new Map([trainingChannel,specialistChannel,ordersChannel,privateChannel].map(id=>[id,{
+const channels=new Map([trainingChannel,specialistChannel,ordersChannel,privateChannel,...joinChannels].map(id=>[id,{
   id,name:'fixture-'+id.slice(-3),type:0,guildId:everyone,isSendable:()=>true,permissionsFor:()=>({has:()=>id!==privateChannel}),
   send:async message=>{captures.channels.push({id,message}); return {id:snow(sent++),url:'https://discord.test/'+sent};},
   messages:{delete:async message=>{captures.deleted.push({id,message});},edit:async(message,value)=>{captures.edits.push({id,message,value});},fetch:async message=>({id:message,edit:async value=>{captures.edits.push({id,message,value});return value;}})},
@@ -110,7 +111,7 @@ const doneCourse={start:wall-week,type:'Basic Training T1',stage:'t1',messageId:
   recruitSlots:2,cadreSlots:1,bookings:{[uid.student]:'recruit'}};
 const upcomingCourse={...doneCourse,start,messageId:snow(243),bookings:{[uid.alice]:'cadre',[uid.ordinary]:'recruit'}};
 const t2Course={...upcomingCourse,type:'Basic Training T2',stage:'t2',start:start+3600000,messageId:snow(244),bookings:{}};
-writeFileSync(resolve(bot,'basic-training-sessions.json'),JSON.stringify({t1done:doneCourse,t1next:upcomingCourse,t2next:t2Course}));
+writeFileSync(resolve(bot,'basic-training-sessions.json'),JSON.stringify({t1done:doneCourse,t1next:upcomingCourse,t2next:t2Course,t2done:{...t2Course,messageId:snow(245),start:wall-60000,bookings:{[uid.student]:'recruit'}}}));
 const groups={
   'devgru-alpha':{label:'DEVGRU Alpha',unit:'devgru',slots:['Team Leader','Member'],codes:['A','A2']},
   'devgru-bravo':{label:'DEVGRU Bravo',unit:'devgru',slots:['Team Leader'],codes:['B']},
@@ -139,9 +140,10 @@ const bridgePort=await freePort();
 const origin='https://unit.example';
 const mediaOrigin='https://objects.example';
 const mediaObjects=new Map();
+const joinFeedPath=resolve(bot,'fixture-amp.json');
 let failMediaUpload=true;
 Object.assign(process.env,{DISCORD_TOKEN:'local-staging-token',TAG_TEST_SERVER_ID:everyone,TAG_GUILD_ID:everyone,TAG_DATA_DIR:bot,PUBLIC_ORIGIN:origin,
-  TAG_HONOURS_COMMANDER_ROLE_ID:honoursCommander,
+  TAG_HONOURS_COMMANDER_ROLE_ID:honoursCommander,TAG_AMP_JOIN_FEED:joinFeedPath,
   TAG_MEDIA_ENDPOINT:mediaOrigin,TAG_MEDIA_REGION:'eu-west-3',TAG_MEDIA_BUCKET:'tag-milsim-media',
   TAG_MEDIA_ACCESS_KEY_ID:'test-access-id',TAG_MEDIA_SECRET_ACCESS_KEY:'test-secret',
   DISCORD_CLIENT_ID:'test',DISCORD_CLIENT_SECRET:'test',COMMAND_ROLE_ID:rid.command,TRAINING_CADRE_ROLE_ID:rid.cadre,FULL_MEMBER_ROLE_ID:rid.full,
@@ -512,6 +514,24 @@ try {
   assert.equal(reminders.filter(item=>item.id===uid.alice).length,12);
   assert.equal(reminders.filter(item=>item.id===uid.ordinary||item.id===uid.bravo).length,0);
   assert.deepEqual(new Set(reminders.map(item=>item.message.content.match(/\(reminder ([^)]+)/)[1])),new Set(['24h','12h','6h','1h','15m','5m']));
+  const studentActor=members.get(uid.student);
+  await globalThis.tagFixture.client.listeners('InteractionCreate')[0]({
+    customId:'bt:recruit:t1next',isButton:()=>true,isChatInputCommand:()=>false,isStringSelectMenu:()=>false,isAutocomplete:()=>false,isModalSubmit:()=>false,
+    guildId:everyone,member:studentActor,user:studentActor.user,message:{id:upcomingCourse.messageId,edit:async()=>{}},
+    deferReply:async()=>{},editReply:async()=>{},
+  });
+  const publishJoinFeed=()=>writeFileSync(joinFeedPath,JSON.stringify({updatedAt:clock,servers:{
+    s1:{process:'test-s1',password:'fixture-s1-join'},s2:{process:'test-s2',password:'fixture-s2-join'},
+  }}));
+  const gameWorkflow=ticks.get(30000)[0];
+  publishJoinFeed();
+  gameWorkflow(); await delay(70);
+  gameWorkflow(); await delay(70);
+  const joinDms=(password)=>captures.dms.filter(item=>item.message.embeds?.[0]?.fields?.some(field=>field.value===password));
+  assert.deepEqual(joinDms('fixture-s1-join').map(item=>item.id),[uid.student]);
+  assert.equal(joinDms('fixture-s2-join').length,0);
+  assert.ok(joinChannels.every(id=>captures.channels.some(item=>item.id===id)));
+  assert.ok(!JSON.stringify(captures.channels.filter(item=>joinChannels.includes(item.id))).includes('fixture-s1-join'));
   const reminderClock=clock;
   clock=wall;
   await verify(await post(bravo,confirmStanding,'/api/member/action'));
@@ -583,6 +603,15 @@ try {
   for(const route of [...html.matchAll(/(?:href|src)="([^"#?]+)(?:\?[^"]*)?"/g)].map(match=>match[1])) {
     assert.equal((await get(route,await login('gm'))).status,200,route);
   }
+  members.get(uid.trainer).roles.cache.set(rid.t2,safeRole(rid.t2));
+  await verify(await post(await login('trainer'),{action:'bulk-results',event:'training:t2done',
+    rows:[{member:uid.student,status:'passed',route:'rangers'}]}));
+  await deliveries();
+  assert.ok(members.get(uid.student).roles.cache.has(rid.prob));
+  publishJoinFeed();
+  gameWorkflow(); await delay(80);
+  gameWorkflow(); await delay(80);
+  assert.deepEqual(joinDms('fixture-s2-join').map(item=>item.id),[uid.student]);
   console.log('Full stack passed: My Next Action, website and bot bridge, GM/tasking DMs, training result, role sync, channel delivery, OAuth deep links, six reminders, repeat training rollover, and campaign media upload, retry and access.');
   process.exit(0);
 } catch(error) { console.error(error,captures);process.exit(1); }

@@ -321,7 +321,7 @@ async function recordTrainingResult(interaction, draft) {
       console.error('Could not DM Basic Training result:', error.message);
       return false;
     });
-    storeResult({ ...record, roleStatus:'applied', noticeStatus: delivered ? 'sent' : 'failed' });
+    storeResult({ ...record, roleStatus:'applied', ...(!previous?.roleStatus && stage==='t2' && result==='passed' && route==='rangers'?{operationsJoinNotice:'pending'}:{}), noticeStatus: delivered ? 'sent' : 'failed' });
     const handover = route === 'pilot' ? ' Cadre should now hand the recruit over to 160th SOAR.' : '';
     return await interaction.editReply({ content: `**${resultLabels[result]}** recorded.${handover}\n${delivered ? 'The recruit received a DM.' : 'The DM could not be delivered. Please pass on the outcome privately, or rerun this result to retry.'}`, embeds: [], components: [] });
   } finally {
@@ -2651,6 +2651,126 @@ async function notifyStaffAttendanceMilestones() {
   }
 }
 
+const tagGameServers = {
+  s1:{ label:'S1 · Camp Forge | TAG Training Server', endpoint:'37.187.135.206:2001', channel:'1572637471605522563' },
+  s2:{ label:'S2 · TAG Operations Server', endpoint:'37.187.135.206:2002', channel:'1572634026144043138' },
+};
+const ampJoinFeed = process.env.TAG_AMP_JOIN_FEED || '/run/tag-amp-join/servers.json';
+
+function getGameJoinFeed() {
+  try {
+    const feed=JSON.parse(readFileSync(ampJoinFeed,'utf8'));
+    return Number.isFinite(feed.updatedAt) && Math.abs(Date.now()-feed.updatedAt)<90_000 ? feed.servers : null;
+  } catch {
+    return null;
+  }
+}
+
+function trainingJoinEligible(event, memberId) {
+  return trainingStage(event)==='t1' && event.messageId && !event.cancelledAt && !event.archivedAt &&
+    event.start>Date.now() && event.start-Date.now()<=86_400_000 &&
+    event.bookings?.[memberId]==='recruit' && !coveredByLeave(event,memberId);
+}
+
+function joinDetails(key, password) {
+  const {label,endpoint}=tagGameServers[key];
+  return { embeds:[{title:label,fields:[
+    {name:'Game address',value:endpoint},
+    {name:'Join password',value:password || 'No password set'},
+  ]}], allowedMentions:safeMentions };
+}
+
+async function showGameJoinDetails(interaction,key) {
+  await interaction.deferReply({flags:ephemeral});
+  const member=await interaction.guild.members.fetch({user:interaction.user.id,force:true}).catch(()=>null);
+  const has=role=>clubRole(member,role);
+  const staff=has(COMMAND_ROLE_ID)||canOpenSignoff(member);
+  const eligible=member&&!member.pending&&!member.user.bot&&(staff||(key==='s1'
+    ? has(RECRUIT_ROLE_ID)&&Object.values(sessions).some(event=>trainingJoinEligible(event,member.id))
+    : has(PROBATIONARY_ROLE_ID)||has(SUNDAY_MEMBER_ROLE_ID)));
+  if (!eligible) return interaction.editReply(key==='s1'?'Training details open 24 hours before your booked Basic Training T1 session.':'Operations details are available to probationary and full TAG members.');
+  const active=getGameJoinFeed()?.[key];
+  return interaction.editReply(typeof active?.password==='string'
+    ? joinDetails(key,active.password) : 'Current join details are unavailable. Please contact TAG staff.');
+}
+
+async function refreshGameServerPosts(guild, feed) {
+  for (const [key,server] of Object.entries(tagGameServers)) {
+    const active=feed?.[key];
+    const revision=active?.process??'unavailable';
+    const previous=sundayData.gameServerCards?.[key];
+    if (previous?.revision===revision) continue;
+    try {
+      const channel=await guild.channels.fetch(server.channel);
+      if (!channel?.isSendable()||channel.guildId!==guild.id) continue;
+      const row=new ActionRowBuilder().addComponents(new ButtonBuilder()
+        .setCustomId('tag:join:'+key).setLabel('Get current join details').setStyle(ButtonStyle.Primary));
+      const body={content:'**'+server.label+'**\nGame address: `'+server.endpoint+'`\n'+
+        (active?'Use the button for the current password.':'Join details are temporarily unavailable.'),
+        components:[row],allowedMentions:safeMentions};
+      let message;
+      if (previous?.id) {
+        try { message=await channel.messages.edit(previous.id,body); }
+        catch (error) { if (error.code!==10008) throw error; }
+      }
+      if (!message) message=await channel.send(body);
+      saveSunday({...sundayData,gameServerCards:{...sundayData.gameServerCards,[key]:{id:message.id,revision}}});
+    } catch (error) {
+      console.warn('TAG game server post failed:',key,error.code??error.name);
+    }
+  }
+}
+
+async function sendGameJoinNotice(member,key,password,reference) {
+  try {
+    await member.user.send({...joinDetails(key,password),
+      content:'Current details are always available in <#'+tagGameServers[key].channel+'>.',
+      nonce:createHash('sha256').update(reference).digest('hex').slice(0,25),enforceNonce:true});
+    return 'sent';
+  } catch (error) {
+    console.warn('TAG game join DM failed:',key,error.code??error.name);
+    return error.code===50007?'dm_unavailable':null;
+  }
+}
+
+async function updateGameJoinDetails(guild) {
+  // A missing feed means the host-side integration has not been enabled.
+  const feed=getGameJoinFeed();
+  if (!feed && !sundayData.gameServerCards) return;
+  await refreshGameServerPosts(guild,feed);
+  if (!feed) return;
+  let remaining=12;
+  for (const [id,event] of Object.entries(sessions)) {
+    for (const [memberId] of Object.entries(event.bookings??{})) {
+      const noticeKey=memberId+':'+event.start;
+      if (typeof feed.s1?.password!=='string' || !trainingJoinEligible(event,memberId) || event.trainingJoinNotices?.[noticeKey]) continue;
+      if (remaining--<=0) return;
+      const member=await guild.members.fetch({user:memberId,force:true}).catch(()=>null);
+      const latest=sessions[id];
+      if (!member || member.pending || member.user.bot || !clubRole(member,RECRUIT_ROLE_ID) ||
+          !latest || latest.start!==event.start || !trainingJoinEligible(latest,memberId)) continue;
+      const fresh=getGameJoinFeed()?.s1;
+      if (typeof fresh?.password!=='string') continue;
+      const status=await sendGameJoinNotice(member,'s1',fresh.password,'training-join:'+id+':'+noticeKey);
+      if (status && sessions[id]) saveSession(id,{...sessions[id],trainingJoinNotices:{...sessions[id].trainingJoinNotices,[noticeKey]:status}});
+    }
+    for (const [memberId,result] of Object.entries(event.results??{})) {
+      if (typeof feed.s2?.password!=='string' || result.operationsJoinNotice!=='pending') continue;
+      if (remaining--<=0) return;
+      const member=await guild.members.fetch({user:memberId,force:true}).catch(()=>null);
+      if (!member || member.pending || member.user.bot ||
+          ![PROBATIONARY_ROLE_ID,SUNDAY_MEMBER_ROLE_ID].some(role=>clubRole(member,role))) continue;
+      const fresh=getGameJoinFeed()?.s2;
+      if (typeof fresh?.password!=='string') continue;
+      const status=await sendGameJoinNotice(member,'s2',fresh.password,'operations-join:'+id+':'+memberId);
+      const latest=sessions[id];
+      if (status && latest?.results?.[memberId]?.operationsJoinNotice==='pending') {
+        saveSession(id,{...latest,results:{...latest.results,[memberId]:{...latest.results[memberId],operationsJoinNotice:status}}});
+      }
+    }
+  }
+}
+
 async function workflowTick(guild) {
   if (workflowsBusy) return;
   workflowsBusy = true;
@@ -2660,6 +2780,7 @@ async function workflowTick(guild) {
       ['Participation policy',()=>checkParticipation(guild)],
       ['Wednesday publishing',publishWednesdays],
       ['Training notifications',()=>trainingNotifications(guild)],
+      ['Game join details',()=>updateGameJoinDetails(guild)],
       ['Sunday notifications',()=>sundayNotifications(guild)],
     ];
     for (const [name, step] of steps) {
@@ -3120,7 +3241,9 @@ client.on(Events.InteractionCreate, async interaction => {
     || (interaction.isButton() && interaction.customId.startsWith('cover:'));
   if (interaction.guildId !== TAG_TEST_SERVER_ID && (interaction.inGuild() || (!recruitForm && !sundaySignup && !privateWorkflow))) return;
   try {
-    if (interaction.isChatInputCommand() && interaction.commandName === 'commands') {
+    if (interaction.isButton() && /^tag:join:s[12]$/.test(interaction.customId)) {
+      await showGameJoinDetails(interaction,interaction.customId.split(':')[2]);
+    } else if (interaction.isChatInputCommand() && interaction.commandName === 'commands') {
       await interaction.reply({ ...commandGuidePost(), flags: ephemeral });
     } else if ((interaction.isButton() || interaction.isStringSelectMenu() || interaction.isRoleSelectMenu())
         && interaction.customId.startsWith('qcp:')) {
