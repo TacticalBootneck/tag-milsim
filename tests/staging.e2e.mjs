@@ -522,7 +522,7 @@ try {
   });
   const publishJoinFeed=(opsRunning=true)=>writeFileSync(joinFeedPath,JSON.stringify({updatedAt:clock,servers:{
     s1:{process:'test-s1',password:'fixture-s1-join'},...(opsRunning?{s2:{process:'test-s2',password:'fixture-s2-join'}}:{}),
-  },status:{s1:'join details ready',s2:opsRunning?'join details ready':'no matching running Reforger process'}}));
+  },status:{s1:'join details ready',s2:opsRunning?'join details ready':'no matching running Reforger process'},players:{s1:0,...(opsRunning?{s2:7}:{})}}));
   const gameWorkflow=ticks.get(30000)[0];
   publishJoinFeed(false);
   gameWorkflow(); await delay(70);
@@ -533,11 +533,11 @@ try {
   const joinCards=joinChannels.map(id=>captures.channels.find(item=>item.id===id)?.message);
   assert.deepEqual(joinCards.map(card=>card?.embeds?.[0]?.title),['Camp Forge | TAG Training Server','TAG Operations Server']);
   assert.ok(joinCards.every(card=>card.content===null));
-  assert.match(joinCards[0].embeds[0].description,/Running/);
+  assert.equal(joinCards[0].embeds[0].description,'🟢 **Running** · 0 online');
   assert.match(joinCards[1].embeds[0].description,/Offline/);
   publishJoinFeed();
   gameWorkflow(); await delay(70);
-  assert.ok(captures.edits.some(item=>item.id===joinChannels[1]&&item.value.embeds?.[0]?.description.includes('Running')));
+  assert.ok(captures.edits.some(item=>item.id===joinChannels[1]&&item.value.embeds?.[0]?.description==='🟢 **Running** · 7 online'));
   assert.deepEqual(joinDms('fixture-s1-join')[0].message.embeds[0].fields.map(field=>field.name),['Join password']);
   assert.ok(!JSON.stringify(captures.channels.filter(item=>joinChannels.includes(item.id))).includes('fixture-s1-join'));
   const reminderClock=clock;

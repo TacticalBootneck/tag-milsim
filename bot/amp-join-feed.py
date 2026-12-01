@@ -1,8 +1,10 @@
 """Export only effective game join passwords from the two local AMP instances."""
+import ipaddress
 import grp
 import json
 import os
 import pathlib
+import socket
 import sys
 import tempfile
 import time
@@ -62,6 +64,35 @@ def read_applied(config, start, previous, identity):
     return join if isinstance(join, str) and len(join) <= 128 and not any(ord(c) < 32 for c in join) else None
 
 
+def player_count(config):
+    query = json.loads(config.read_text()).get("a2s", {})
+    port = query.get("port")
+    if type(port) is not int or not 1 <= port <= 65535:
+        return None
+    address = ipaddress.IPv4Address(query.get("address") or "0.0.0.0")
+    if address.is_unspecified:
+        address = ipaddress.IPv4Address("127.0.0.1")
+    header = bytes.fromhex("ffffffff")
+    request = header + b"TSource Engine Query\0"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.settimeout(0.75)
+        client.connect((str(address), port))
+        client.send(request)
+        response = client.recv(4096)
+        if response.startswith(header + b"A") and len(response) == 9:
+            client.send(request + response[5:9])
+            response = client.recv(4096)
+    if not response.startswith(header + b"I") or len(response) < 8:
+        return None
+    # Skip the four NUL-terminated strings after the protocol byte, then app ID.
+    offset = 6
+    for _ in range(4):
+        offset = response.find(b"\0", offset) + 1
+        if not offset:
+            return None
+    return response[offset + 2] if len(response) >= offset + 5 else None
+
+
 def main():
     try:
         previous = json.loads(FEED.read_text()).get("servers", {})
@@ -69,6 +100,7 @@ def main():
         previous = {}
     servers = {}
     status = {}
+    players = {}
     matches = active_servers()
     for key in INSTANCES:
         processes = matches.get(key, [])
@@ -77,6 +109,12 @@ def main():
             continue
         pid, start, config = processes[0]
         identity = f"{pid}:{start}"
+        try:
+            count = player_count(config)
+            if count is not None:
+                players[key] = count
+        except (OSError, ValueError, AttributeError):
+            pass
         try:
             password = read_applied(config, start, previous.get(key, {}), identity)
             if password is not None:
@@ -89,7 +127,7 @@ def main():
     with tempfile.NamedTemporaryFile(dir=FEED.parent, delete=False, mode="w") as file:
         path = pathlib.Path(file.name)
         try:
-            json.dump({"updatedAt": int(time.time() * 1000), "servers": servers, "status": status}, file)
+            json.dump({"updatedAt": int(time.time() * 1000), "servers": servers, "status": status, "players": players}, file)
             file.flush()
             os.fchown(file.fileno(), -1, grp.getgrnam('ubuntu').gr_gid)
             os.fchmod(file.fileno(), 0o640)

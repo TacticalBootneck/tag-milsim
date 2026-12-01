@@ -2667,7 +2667,8 @@ function getGameJoinFeed() {
       const state=typeof active?.password==='string'?'ready'
         :status==='no matching running Reforger process'?'offline'
         :status?'running':'unknown';
-      return [key,{...active,state}];
+      const count=feed.players?.[key];
+      return [key,{...active,state,players:Number.isInteger(count)&&count>=0&&count<=255?count:null}];
     }));
   } catch {
     return null;
@@ -2706,7 +2707,8 @@ async function refreshGameServerPosts(guild, feed) {
   for (const [key,server] of Object.entries(tagGameServers)) {
     const active=feed?.[key];
     const state=active?.state??'unknown';
-    const revision='embed-v2:'+state+':'+(active?.process??'');
+    const players=active?.players;
+    const revision='embed-v3:'+state+':'+(active?.process??'')+':'+(players??'');
     const previous=sundayData.gameServerCards?.[key];
     if (previous?.revision===revision) continue;
     try {
@@ -2714,10 +2716,11 @@ async function refreshGameServerPosts(guild, feed) {
       if (!channel?.isSendable()||channel.guildId!==guild.id) continue;
       const row=new ActionRowBuilder().addComponents(new ButtonBuilder()
         .setCustomId('tag:join:'+key).setLabel('Get current join details').setStyle(ButtonStyle.Primary));
+      const running='🟢 **Running** · '+(players==null?'Player count unavailable':players+' online');
       const descriptions={
-        ready:'🟢 **Running**',
-        offline:'⚫ **Offline**',
-        running:'🟠 **Running** · Join details are temporarily unavailable.',
+        ready:running,
+        offline:'🔴 **Offline**',
+        running:running+'\nJoin details are temporarily unavailable.',
         unknown:'⚪ **Status unavailable**',
       };
       const body={content:null,embeds:[{title:server.label,color:state==='ready'?0x507747:0x687279,
