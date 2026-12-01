@@ -2660,7 +2660,15 @@ const ampJoinFeed = process.env.TAG_AMP_JOIN_FEED || '/run/tag-amp-join/servers.
 function getGameJoinFeed() {
   try {
     const feed=JSON.parse(readFileSync(ampJoinFeed,'utf8'));
-    return Number.isFinite(feed.updatedAt) && Math.abs(Date.now()-feed.updatedAt)<90_000 ? feed.servers : null;
+    if (!Number.isFinite(feed.updatedAt) || Math.abs(Date.now()-feed.updatedAt)>=90_000) return null;
+    return Object.fromEntries(Object.keys(tagGameServers).map(key=>{
+      const active=feed.servers?.[key];
+      const status=feed.status?.[key];
+      const state=typeof active?.password==='string'?'ready'
+        :status==='no matching running Reforger process'?'offline'
+        :status?'running':'unknown';
+      return [key,{...active,state}];
+    }));
   } catch {
     return null;
   }
@@ -2689,6 +2697,7 @@ async function showGameJoinDetails(interaction,key) {
     : has(PROBATIONARY_ROLE_ID)||has(SUNDAY_MEMBER_ROLE_ID)));
   if (!eligible) return interaction.editReply(key==='s1'?'Training details open 24 hours before your booked Basic Training T1 session.':'Operations details are available to probationary and full TAG members.');
   const active=getGameJoinFeed()?.[key];
+  if (active?.state==='offline') return interaction.editReply(tagGameServers[key].label+' is offline.');
   return interaction.editReply(typeof active?.password==='string'
     ? joinDetails(key,active.password) : 'Current join details are unavailable. Please contact TAG staff.');
 }
@@ -2696,7 +2705,8 @@ async function showGameJoinDetails(interaction,key) {
 async function refreshGameServerPosts(guild, feed) {
   for (const [key,server] of Object.entries(tagGameServers)) {
     const active=feed?.[key];
-    const revision='embed-v1:'+(active?.process??'unavailable');
+    const state=active?.state??'unknown';
+    const revision='embed-v2:'+state+':'+(active?.process??'');
     const previous=sundayData.gameServerCards?.[key];
     if (previous?.revision===revision) continue;
     try {
@@ -2704,8 +2714,14 @@ async function refreshGameServerPosts(guild, feed) {
       if (!channel?.isSendable()||channel.guildId!==guild.id) continue;
       const row=new ActionRowBuilder().addComponents(new ButtonBuilder()
         .setCustomId('tag:join:'+key).setLabel('Get current join details').setStyle(ButtonStyle.Primary));
-      const body={content:null,embeds:[{title:server.label,color:active?0x507747:0x687279,
-        ...(active?{}:{description:'Join details are temporarily unavailable.'})}],
+      const descriptions={
+        ready:'🟢 **Running**',
+        offline:'⚫ **Offline**',
+        running:'🟠 **Running** · Join details are temporarily unavailable.',
+        unknown:'⚪ **Status unavailable**',
+      };
+      const body={content:null,embeds:[{title:server.label,color:state==='ready'?0x507747:0x687279,
+        description:descriptions[state]}],
         components:[row],allowedMentions:safeMentions};
       let message;
       if (previous?.id) {
