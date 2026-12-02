@@ -3250,37 +3250,23 @@ async function notifyProbation(memberId) {
 const commandGuide = new SlashCommandBuilder().setName('commands').setDescription('Show TAG bot commands and what they do.');
 const postingTestCommand = new SlashCommandBuilder().setName('basic-training-test').setDescription('Check that the bot can post in Basic Training.');
 const voteUrl = 'https://milsimunits.com/unit/tactical-activities-group-tag';
-const votePath = new URL('./vote-reminders.json', import.meta.url);
-const voteTemp = new URL('./vote-reminders.json.tmp', import.meta.url);
+const votePath = new URL('./vote-deliveries.json', import.meta.url);
+const voteTemp = new URL('./vote-deliveries.json.tmp', import.meta.url);
 const voteTime = new Intl.DateTimeFormat('en-GB', {timeZone:'Europe/London', hour:'2-digit', hourCycle:'h23'});
-const voteCommand = new SlashCommandBuilder().setName('vote').setDescription('Vote for TAG or manage daily voting reminders.')
-  .addSubcommand(command=>command.setName('link').setDescription('Get the TAG voting link.'))
-  .addSubcommand(command=>command.setName('subscribe').setDescription('Receive a daily TAG voting reminder by DM.'))
-  .addSubcommand(command=>command.setName('unsubscribe').setDescription('Stop receiving TAG voting reminder DMs.'));
+const voteCommand = new SlashCommandBuilder().setName('vote').setDescription('Get the TAG voting link.')
+  .addSubcommand(command=>command.setName('link').setDescription('Get the TAG voting link.'));
 
-function voteSubscriptions() {
-  try { return JSON.parse(readFileSync(votePath,'utf8')); }
-  catch (error) { if (error.code==='ENOENT') return {}; throw error; }
-}
+const eligibleVoteRecipient = member => !member.pending && !member.user.bot && !clubRole(member,RECRUIT_ROLE_ID) &&
+  [SUNDAY_MEMBER_ROLE_ID,PROBATIONARY_ROLE_ID,RESERVE_ROLE_ID,COMMAND_ROLE_ID,TRAINING_CADRE_ROLE_ID]
+    .some(role=>clubRole(member,role));
 
-function saveVoteSubscriptions(subscriptions) {
-  writeFileSync(voteTemp,JSON.stringify(subscriptions),{mode:0o600});
+function saveVoteDelivery(delivery) {
+  writeFileSync(voteTemp,JSON.stringify(delivery),{mode:0o600});
   renameSync(voteTemp,votePath);
 }
 
 async function handleVote(interaction) {
-  const action=interaction.options.getSubcommand();
-  let content='Vote for TAG on MILSIM Units: '+voteUrl;
-  if (action!=='link') {
-    const subscriptions=voteSubscriptions();
-    if (action==='subscribe') subscriptions[interaction.user.id] ??= ukDate(Date.now());
-    else delete subscriptions[interaction.user.id];
-    saveVoteSubscriptions(subscriptions);
-    content=action==='subscribe'
-      ? 'Daily voting reminders are on. Your first DM is tomorrow from 08:00 UK time. Use /vote unsubscribe to stop.'
-      : 'Daily voting reminders are off.';
-  }
-  await interaction.reply({content,flags:ephemeral,allowedMentions:safeMentions});
+  await interaction.reply({content:'Vote for TAG on MILSIM Units: '+voteUrl,flags:ephemeral,allowedMentions:safeMentions});
 }
 
 let voteTickBusy=false;
@@ -3290,29 +3276,30 @@ async function sendVoteReminders(guild) {
   voteTickBusy=true;
   const day=ukDate(now);
   try {
-    const due=Object.entries(voteSubscriptions()).filter(([,sent])=>sent!==day).slice(0,20);
-    for (const [id] of due) {
+    let delivery;
+    try { delivery=JSON.parse(readFileSync(votePath,'utf8')); }
+    catch (error) { if (error.code!=='ENOENT') throw error; }
+    if (delivery?.day!==day) {
+      const members=await guild.members.fetch();
+      delivery={day,remaining:[...members.values()].filter(eligibleVoteRecipient).map(member=>member.id)};
+      saveVoteDelivery(delivery);
+    }
+    for (const id of delivery.remaining.slice(0,20)) {
       try {
         const member=await guild.members.fetch({user:id,force:true});
-        const subscriptions=voteSubscriptions();
-        if (!Object.hasOwn(subscriptions,id) || subscriptions[id]===day) continue;
-        if (member.pending || member.user.bot) continue;
-        await member.send({content:'Daily reminder to vote for TAG on MILSIM Units: '+voteUrl+
-          '\nUse /vote unsubscribe in TAG Discord to stop these reminders.',allowedMentions:safeMentions,
-          nonce:createHash('sha256').update('vote:'+id+':'+day).digest('hex').slice(0,25),enforceNonce:true});
-        const latest=voteSubscriptions();
-        if (Object.hasOwn(latest,id)) {
-          latest[id]=day;
-          saveVoteSubscriptions(latest);
+        if (eligibleVoteRecipient(member)) {
+          await member.send({content:'Daily reminder to vote for TAG on MILSIM Units: '+voteUrl,
+            allowedMentions:safeMentions,nonce:createHash('sha256').update('vote:'+id+':'+day).digest('hex').slice(0,25),
+            enforceNonce:true});
         }
       } catch (error) {
-        if ([10007,50007].includes(error.code)) {
-          const latest=voteSubscriptions();
-          if (error.code===10007) delete latest[id];
-          else if (Object.hasOwn(latest,id)) latest[id]=day;
-          saveVoteSubscriptions(latest);
-        } else console.warn('TAG voting reminder delivery failed:',error.code??error.name);
+        if (![10007,50007].includes(error.code)) {
+          console.warn('TAG voting reminder delivery failed:',error.code??error.name);
+          continue;
+        }
       }
+      delivery.remaining=delivery.remaining.filter(member=>member!==id);
+      saveVoteDelivery(delivery);
     }
   } finally { voteTickBusy=false; }
 }
