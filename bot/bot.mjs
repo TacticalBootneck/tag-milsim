@@ -2853,6 +2853,45 @@ async function notifyPasswordChanges(guild) {
   }
 }
 
+const tagLinksChannel = '1577649096246956197';
+const tagLinks = [
+  ['TAG Website','https://tagmilsim.co.uk'],
+  ['Tactical Bootneck','https://www.youtube.com/@TacticalBootneck?sub_confirmation=1'],
+  ['TAG YouTube','https://www.youtube.com/@TacticalActivitiesGroup?sub_confirmation=1'],
+  ['TAG Instagram','https://www.instagram.com/tagmilsim/'],
+];
+let tagLinksCheckedAt = -Infinity;
+
+async function refreshTagLinks(guild) {
+  if (Date.now()-tagLinksCheckedAt<15*60_000) return;
+  tagLinksCheckedAt=Date.now();
+  const channel=await guild.channels.fetch(tagLinksChannel);
+  if (!channel?.isSendable() || channel.guildId!==guild.id) return;
+  const title='TAG Links';
+  const row=new ActionRowBuilder().addComponents(tagLinks.map(([label,url])=>
+    new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel(label).setURL(url)));
+  const body={embeds:[{title,color:0x507747}],components:[row],allowedMentions:safeMentions};
+  const existing=sundayData.tagLinksCard;
+  let message;
+  if (existing) {
+    try { message=await channel.messages.fetch(existing); }
+    catch (error) { if (error.code!==10008) throw error; }
+  }
+  if (!message) {
+    const recent=await channel.messages.fetch({limit:25});
+    message=recent.find(item=>item.author.id===client.user.id && item.embeds[0]?.title===title);
+  }
+  if (!message) message=await channel.send({...body,nonce:'tag-quick-links',enforceNonce:true});
+  else {
+    const buttons=message.components[0]?.components??[];
+    if (buttons.length!==tagLinks.length || tagLinks.some(([label,url],i)=>buttons[i].label!==label||buttons[i].url!==url)) {
+      message=await message.edit(body);
+    }
+  }
+  if (sundayData.tagLinksCard!==message.id) saveSunday({...sundayData,tagLinksCard:message.id});
+  if (!message.pinned) await message.pin();
+}
+
 async function workflowTick(guild) {
   if (workflowsBusy) return;
   workflowsBusy = true;
@@ -2864,6 +2903,7 @@ async function workflowTick(guild) {
       ['Training notifications',()=>trainingNotifications(guild)],
       ['Game join details',()=>updateGameJoinDetails(guild)],
       ['Game password changes',()=>notifyPasswordChanges(guild)],
+      ['TAG links card',()=>refreshTagLinks(guild)],
       ['Sunday notifications',()=>sundayNotifications(guild)],
     ];
     for (const [name, step] of steps) {
