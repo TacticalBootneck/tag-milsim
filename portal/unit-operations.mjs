@@ -460,7 +460,10 @@ export function createUnitOperations({dataDir,origin,context,sendJob,getChannels
           ? event.people.filter(person=>person!==self && (state.registers[event.key]?.marks[person] ?? event.marks[person])==='attended')
             .map(person=>({id:person,name:ctx.members[person]?.name??'TAG Member'})) : [],
         canSignoff:access.assign(qualification(state,event.qualification,ctx)),
-        ...(event.start<=now()?{register:registration(event,state,ctx)}:{priorityLimit:state.limits[event.key] ?? event.priorityLimit ?? 1,life:(state.limits[event.key]??0)>0})}));
+        ...(event.start<=now()?{register:registration(event,state,ctx)}:{
+          bookings:event.kind==='course' ? [event.candidates,event.instructors??[]].map(ids=>unique(ids)
+            .map(id=>ctx.members[id]?.name??'Member '+id.slice(-6)).sort((a,b)=>a.localeCompare(b))) : undefined,
+          priorityLimit:state.limits[event.key] ?? event.priorityLimit ?? 1,life:(state.limits[event.key]??0)>0})}));
     }
     if (view==='command' && access.command) {
       payload.settings=state.settings;

@@ -691,6 +691,19 @@ function attendance() {
           member:member.value,status:status.value,comments:comments.value}),'Feedback saved and Discord notification queued.');
       }
     } else {
+      if (event.bookings) {
+        const box=card(parent,'Current sign-ups');
+        for (const [index,names] of event.bookings.entries()) {
+          box.append(el('h3',(index===0?'Attendees':'Training Cadre')+' ('+names.length+')'));
+          if (!names.length) {
+            box.append(el('p','Nobody has booked yet.'));
+            continue;
+          }
+          const list=el('ul');
+          list.append(...names.map(name=>el('li',name)));
+          box.append(list);
+        }
+      }
       parent.append(el('p','Attendance opens when the event starts.'));
       if (event.canSignoff || data.access.command && event.kind==='operation') {
         const box=card(parent,'Rewards for this event');
