@@ -10,7 +10,7 @@ import {
   StringSelectMenuBuilder, UserSelectMenuBuilder, RoleSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 
 const {
@@ -2792,6 +2792,67 @@ async function updateGameJoinDetails(guild) {
   }
 }
 
+const passwordNoticePath = new URL('./game-password-notices.json', import.meta.url);
+const passwordNoticeTemp = new URL('./game-password-notices.json.tmp', import.meta.url);
+const eligiblePasswordRecipient = member => !member.pending && !member.user.bot &&
+  !clubRole(member,RECRUIT_ROLE_ID) &&
+  [PROBATIONARY_ROLE_ID,SUNDAY_MEMBER_ROLE_ID].some(role=>clubRole(member,role));
+
+function passwordForNotice(server) {
+  if (server?.state==='ready') return server.password;
+  if (server?.state==='offline') return server.configured;
+}
+
+function savePasswordNotices(state) {
+  writeFileSync(passwordNoticeTemp,JSON.stringify(state),{mode:0o600});
+  renameSync(passwordNoticeTemp,passwordNoticePath);
+}
+
+async function notifyPasswordChanges(guild) {
+  const feed=getGameJoinFeed();
+  if (!feed) return;
+  let notices;
+  try { notices=JSON.parse(readFileSync(passwordNoticePath,'utf8')); }
+  catch (error) { if (error.code!=='ENOENT') throw error; notices={}; }
+  let members;
+  for (const key of Object.keys(tagGameServers)) {
+    const password=passwordForNotice(feed[key]);
+    if (typeof password!=='string') continue;
+    const digest=createHmac('sha256',DISCORD_TOKEN).update(key+'\0'+password).digest('hex');
+    let notice=notices[key];
+    if (!notice) {
+      notices[key]={digest,remaining:[]};
+      savePasswordNotices(notices);
+      continue;
+    }
+    if (notice.digest!==digest) {
+      members ??= await guild.members.fetch();
+      notice=notices[key]={digest,id:randomUUID(),remaining:[...members.values()].filter(eligiblePasswordRecipient).map(member=>member.id)};
+      savePasswordNotices(notices);
+    }
+    for (const id of notice.remaining.slice(0,12)) {
+      try {
+        const member=await guild.members.fetch({user:id,force:true});
+        const latest=getGameJoinFeed()?.[key];
+        if (passwordForNotice(latest)!==password) break;
+        if (eligiblePasswordRecipient(member)) {
+          await member.send({...joinDetails(key,password,latest.state==='offline'),
+            content:password?'The join password for **'+tagGameServers[key].label+'** has changed.'
+              :'**'+tagGameServers[key].label+'** no longer requires a join password.',
+            nonce:createHash('sha256').update('password-change:'+notice.id+':'+id).digest('hex').slice(0,25),enforceNonce:true});
+        }
+      } catch (error) {
+        if (![10007,50007].includes(error.code)) {
+          console.warn('TAG password change DM failed:',key,error.code??error.name);
+          continue;
+        }
+      }
+      notice.remaining=notice.remaining.filter(member=>member!==id);
+      savePasswordNotices(notices);
+    }
+  }
+}
+
 async function workflowTick(guild) {
   if (workflowsBusy) return;
   workflowsBusy = true;
@@ -2802,6 +2863,7 @@ async function workflowTick(guild) {
       ['Wednesday publishing',publishWednesdays],
       ['Training notifications',()=>trainingNotifications(guild)],
       ['Game join details',()=>updateGameJoinDetails(guild)],
+      ['Game password changes',()=>notifyPasswordChanges(guild)],
       ['Sunday notifications',()=>sundayNotifications(guild)],
     ];
     for (const [name, step] of steps) {
@@ -3215,7 +3277,7 @@ async function handleVote(interaction) {
     else delete subscriptions[interaction.user.id];
     saveVoteSubscriptions(subscriptions);
     content=action==='subscribe'
-      ? 'Daily voting reminders are on. Your first DM is tomorrow from 18:00 UK time. Use /vote unsubscribe to stop.'
+      ? 'Daily voting reminders are on. Your first DM is tomorrow from 08:00 UK time. Use /vote unsubscribe to stop.'
       : 'Daily voting reminders are off.';
   }
   await interaction.reply({content,flags:ephemeral,allowedMentions:safeMentions});
@@ -3224,7 +3286,7 @@ async function handleVote(interaction) {
 let voteTickBusy=false;
 async function sendVoteReminders(guild) {
   const now=Date.now();
-  if (voteTickBusy || Number(voteTime.format(now))<18) return;
+  if (voteTickBusy || Number(voteTime.format(now))<8) return;
   voteTickBusy=true;
   const day=ukDate(now);
   try {
