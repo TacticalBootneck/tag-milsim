@@ -2661,15 +2661,16 @@ const ampJoinFeed = process.env.TAG_AMP_JOIN_FEED || '/run/tag-amp-join/servers.
 function getGameJoinFeed() {
   try {
     const feed=JSON.parse(readFileSync(ampJoinFeed,'utf8'));
-    if (!Number.isFinite(feed.updatedAt) || Math.abs(Date.now()-feed.updatedAt)>=90_000) return null;
+    if (!Number.isFinite(feed.updatedAt)) return null;
+    const fresh=Math.abs(Date.now()-feed.updatedAt)<90_000;
     return Object.fromEntries(Object.keys(tagGameServers).map(key=>{
-      const active=feed.servers?.[key];
-      const status=feed.status?.[key];
+      const active=fresh?feed.servers?.[key]:undefined;
+      const status=fresh?feed.status?.[key]:undefined;
       const state=typeof active?.password==='string'?'ready'
         :status==='no matching running Reforger process'?'offline'
         :status?'running':'unknown';
-      const count=feed.players?.[key];
-      return [key,{...active,state,configured:state==='offline'?feed.configured?.[key]:undefined,players:Number.isInteger(count)&&count>=0&&count<=255?count:null}];
+      const count=fresh?feed.players?.[key]:undefined;
+      return [key,{...active,state,configured:feed.configured?.[key],players:Number.isInteger(count)&&count>=0&&count<=255?count:null}];
     }));
   } catch {
     return null;
@@ -2685,7 +2686,7 @@ function trainingJoinEligible(event, memberId) {
 function joinDetails(key, password, offline = false) {
   const {label}=tagGameServers[key];
   return { embeds:[{title:label,color:0x507747,
-    ...(offline?{description:'Server offline. This is the saved password for its next start.'}:{}),fields:[
+    ...(offline?{description:'Last saved password. If recently changed, it takes effect when the game instance restarts.'}:{}),fields:[
     {name:'Join password',value:password || 'No password set'},
   ]}], allowedMentions:safeMentions };
 }
@@ -2700,10 +2701,9 @@ async function showGameJoinDetails(interaction,key) {
     : has(PROBATIONARY_ROLE_ID)||has(SUNDAY_MEMBER_ROLE_ID)));
   if (!eligible) return interaction.editReply(key==='s1'?'Training details open 24 hours before your booked Basic Training T1 session.':'Operations details are available to probationary and full TAG members.');
   const active=getGameJoinFeed()?.[key];
-  if (active?.state==='offline') return interaction.editReply(typeof active.configured==='string'
-    ? joinDetails(key,active.configured,true) : tagGameServers[key].label+' is offline.');
   return interaction.editReply(typeof active?.password==='string'
-    ? joinDetails(key,active.password) : 'Current join details are unavailable. Please contact TAG staff.');
+    ? joinDetails(key,active.password) : typeof active?.configured==='string' ? joinDetails(key,active.configured,true)
+    : 'Current join details are unavailable. Please contact TAG staff.');
 }
 
 async function refreshGameServerPosts(guild, feed) {
@@ -4213,7 +4213,8 @@ async function runUnitJob(guild,key) {
     if (job.type==='specialist') {
       const event=sessions[job.event];
       const state=opsState();
-      const specialty=state?.settings.qualifications[job.qualification]?.specialty??defaultSpecialties[job.qualification];
+      const specialty=state?.settings.qualifications[job.qualification]?.specialty??defaultSpecialties[job.qualification]
+        ?? /^(?:training cadre (t[12])|(t[12]) training cadre)(?: qualification)?$/i.exec(job.qualification)?.slice(1).find(Boolean)?.toLowerCase();
       const [actor,member]=await Promise.all([jobMember(guild,job.actor),jobMember(guild,job.member)]);
       unitCheck(specialty && clubRole(actor,state.settings.roles[specialty]),403,'The assessor no longer has the required cadre role.');
       const key=event?.unitQualification||Object.keys(sundayData.courses??{}).find(key=>sundayData.courses[key].roleId===event?.qualificationRoleId);
@@ -4518,7 +4519,7 @@ async function sendTrainingInvitations(now) {
 
 async function deliverUnitNotice(guild,key,job) {
   const nonce=createHash('sha256').update(key).digest('hex').slice(0,25);
-  const message={content:job.text,allowedMentions:safeMentions,nonce,enforceNonce:true};
+  const message={content:job.text,allowedMentions:key.startsWith('notice:training-approved:')?{parse:[],users:job.mentions??[]}:safeMentions,nonce,enforceNonce:true};
   if (job.destination==='member') {
     const target=await jobMember(guild,job.memberId);
     if (job.requiredRole && !clubRole(target,job.requiredRole)) throw new UnitJobError(409,'The recipient no longer holds the required TAG role.');

@@ -142,7 +142,7 @@ export function createUnitOperations({dataDir,origin,context,sendJob,getChannels
     const base=ctx.qualifications[key];
     const configured=state.settings.qualifications[key];
     if (!base && !configured?.name && !Object.hasOwn(defaultTitles,key)) return null;
-    return {name:base?.name??defaultTitles[key],discordRole:base?.discordRole,specialty:defaultSpecialties[key],
+    return {name:base?.name??defaultTitles[key],discordRole:base?.discordRole,specialty:defaultSpecialties[key] ?? (/^(?:training cadre (t[12])|(t[12]) training cadre)(?: qualification)?$/i.exec(key??'')?.slice(1).find(Boolean)?.toLowerCase()),
       applications:['jtac','devgru operator'].includes(key),seasoned:['jtac','devgru operator'].includes(key),...configured};
   }
   function qualifications(state,ctx) {
@@ -310,7 +310,7 @@ export function createUnitOperations({dataDir,origin,context,sendJob,getChannels
     const memberCase=state.cases[self];
     const navigation=dashboardAccess(state,member,ctx.roles);
     const payload={access:navigation,
-      views:[...new Set(['orders','taskings','applications','progress','honours',...(access.leader?['records']:[]),...(access.cadre?['courses','records']:access.command?['courses']:[]),
+      views:[...new Set(['orders','taskings','applications','progress','honours','feedback',...(access.leader?['records']:[]),...(access.cadre?['courses','records']:access.command?['courses']:[]),
         ...(canStaff||access.squadLeader?['training']:[]),...(canStaff?['attendance']:[]),...(access.command||access.gameMaster?['gm']:[]),...(access.command?['command','application-forms']:[]),
         ...(navigation.reviews?['application-review']:[]),...(navigation.honours?['honours-review']:[])])],
       member:member.user.id};
@@ -443,11 +443,23 @@ export function createUnitOperations({dataDir,origin,context,sendJob,getChannels
             (qualification?access.assign(all.find(item=>item.key===qualification)):access.cadre)};
         });
     }
+    if (view==='feedback') {
+      payload.feedbackEvents=events.filter(event=>event.kind!=='operation' && event.start<=now() &&
+        (state.registers[event.key]?.marks[self] ?? event.marks[self])==='attended')
+        .map(({key,title,start})=>({key,title,start}));
+      payload.personalFeedback=Object.values(state.personalFeedback??{}).filter(item=>item.member===self)
+        .map(({title,status,comments})=>({title,status,comments}));
+      if (navigation.honours) payload.feedbackQueue=Object.values(state.trainingReviews??{}).filter(item=>item.status==='pending');
+    }
     if (view==='attendance' && canStaff) {
       payload.courseTemplates=Object.values(state.courses).filter(course=>access.assign(qualification(state,course.qualification,ctx)))
         .map(({id,name,qualification})=>({id,name,qualification}));
       payload.events=events.map(event=>({key:event.key,title:event.title,start:event.start,kind:event.kind,
-        qualification:event.qualification,basicStage:event.basicStage,canSignoff:access.assign(qualification(state,event.qualification,ctx)),
+        qualification:event.qualification,basicStage:event.basicStage,feedbackPeople: event.kind!=='operation' && (access.command || access.cadre &&
+          (event.instructors?.includes(self) || access.assign(qualification(state,event.qualification,ctx))))
+          ? event.people.filter(person=>person!==self && (state.registers[event.key]?.marks[person] ?? event.marks[person])==='attended')
+            .map(person=>({id:person,name:ctx.members[person]?.name??'TAG Member'})) : [],
+        canSignoff:access.assign(qualification(state,event.qualification,ctx)),
         ...(event.start<=now()?{register:registration(event,state,ctx)}:{priorityLimit:state.limits[event.key] ?? event.priorityLimit ?? 1,life:(state.limits[event.key]??0)>0})}));
     }
     if (view==='command' && access.command) {
@@ -533,6 +545,50 @@ export function createUnitOperations({dataDir,origin,context,sendJob,getChannels
     const staff=access.command||access.cadre;
     const getOrder=event=>state.orders[event.key]??={event:event.key,history:[],acks:{},review:{}};
     switch (input.action) {
+      case 'training-review': {
+        const event=needEvent(ctx,input.event);
+        check(event.kind!=='operation' && event.start<=now() &&
+          (state.registers[event.key]?.marks[actor] ?? event.marks[actor])==='attended','Choose training you attended.',403);
+        const rating=input.rating;
+        check(Number.isInteger(rating)&&rating>=1&&rating<=10,'Choose a rating from 1 to 10.');
+        const comments=str(input.comments,'Comments',1200);
+        const commanders=Object.values(ctx.members).filter(person=>person.roleIds?.includes(commanderRole));
+        check(commanders.length,'The TAG Commander role is unavailable.',409);
+        const key=randomUUID();
+        (state.trainingReviews??={})[key]={id:key,event:event.key,title:event.title,rating,comments,status:'pending'};
+        for (const person of commanders) notice(state,'training-review:'+key+':'+person.id,
+          'Anonymous training feedback is awaiting review. '+link('feedback'),'member',person.id,commanderRole);
+        return {};
+      }
+      case 'training-review-decision': {
+        check(member.roles.includes(commanderRole),'TAG Commander access required.',403);
+        const review=state.trainingReviews?.[id(input.id,'training review')];
+        check(review?.status==='pending','This review has already been handled.',409);
+        check(['approve','deny'].includes(input.decision),'Choose approve or deny.');
+        review.status=input.decision==='approve'?'approved':'denied';
+        if (review.status==='approved') {
+          const recipients=unique(ctx.events[review.event]?.instructors??[]).filter(person=>snowflake.test(person));
+          enqueue('notice:training-approved:'+review.id,'notify',{destination:'staff',channel:state.settings.channel,mentions:recipients,
+            text:('Anonymous feedback for '+review.title+' · '+review.rating+'/10\n'+review.comments+'\n'+recipients.map(person=>'<@'+person+'>').join(' ')).slice(0,1900)});
+        }
+        return {};
+      }
+      case 'training-personal-feedback': {
+        const event=needEvent(ctx,input.event);
+        check(event.kind!=='operation' && event.start<=now() && (access.command || access.cadre &&
+          (event.instructors?.includes(actor) || access.assign(qualification(state,event.qualification,ctx)))),'Training instructor access required.',403);
+        check(['passed','deferred','failed'].includes(input.status),'Choose a result.');
+        const comments=str(input.comments,'Comments',1200);
+        check(input.member!==actor && ctx.members[input.member] && event.people.includes(input.member) &&
+          (state.registers[event.key]?.marks[input.member] ?? event.marks[input.member])==='attended','Choose a member who attended.',403);
+        const key=randomUUID();
+        (state.personalFeedback??={})[key]={member:input.member,title:event.title,status:input.status,comments};
+        const message=input.status==='passed'?'Congratulations, you passed. '+(event.basicStage==='t1'?'You can now check T2 booking if your T1 sign-off is recorded. ':''):
+          input.status==='deferred'?'Your result was deferred. Speak to Training Cadre in Recruit Help about extra training. ':
+          'You did not pass this course. Speak to Training Cadre in Recruit Help for help or rebooking. ';
+        notice(state,'training-personal:'+key,event.title+' · '+message+'View your private feedback: '+link('feedback'),'member',input.member);
+        return {};
+      }
       case 'honour-nomination': {
         const key=id(input.id,'nomination');
         const nominations=state.honourNominations??={};

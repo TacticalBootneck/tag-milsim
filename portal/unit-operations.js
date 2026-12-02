@@ -11,7 +11,7 @@ const marks={
   '':'Unmarked',attended:'Attended',absent:'Absent',loa:'Approved LOA','not-required':'Not required',
 };
 const outcomes={passed:'Passed',retest:'Needs retest',failed:'Failed',repeat:'Needs retest',absent:'Absent',draft:'Draft'};
-const views={orders:'Orders & readiness',taskings:'Taskings',applications:'Apply for a qualification',progress:'My attendance & rewards',
+const views={feedback:'Training feedback',orders:'Orders & readiness',taskings:'Taskings',applications:'Apply for a qualification',progress:'My attendance & rewards',
   courses:'Courses',training:'Schedule training',records:'Candidate records',attendance:'Attendance & sign-off',gm:'Game Master briefs',command:'Command inbox',
   honours:'Recommend someone for an honour','honours-review':'Review honours','application-review':'Review applications','application-forms':'Application forms'};
 const specialties={t1:'Basic Training Cadre T1',t2:'Basic Training Cadre T2',heavy:'Heavy Weapons Training Cadre',tacp:'TACP Training Cadre',
@@ -678,6 +678,18 @@ function attendance() {
         };
       }
       if (event.canSignoff) bulkResults(parent,event);
+      else if (event.kind==='course') parent.append(el('p',event.qualification
+        ? 'Recording candidate results requires the Training Cadre role for this qualification.'
+        : 'This session has no qualification linked for candidate sign-off.'));
+      if (event.feedbackPeople?.length) {
+        const editor=form(card(parent,'Send private trainee feedback'));
+        const member=field(editor,'Trainee',{choices:event.feedbackPeople.map(row=>[row.id,row.name]),required:true});
+        const status=field(editor,'Outcome',{choices:[['passed','Passed'],['deferred','Deferred'],['failed','Failed']],required:true});
+        const comments=field(editor,'Feedback',{type:'textarea',limit:1200,required:true});
+        editor.append(el('p','Record official qualification results in Bulk candidate results.'));
+        submit(editor,'Send private feedback',()=>({action:'training-personal-feedback',event:event.key,
+          member:member.value,status:status.value,comments:comments.value}),'Feedback saved and Discord notification queued.');
+      }
     } else {
       parent.append(el('p','Attendance opens when the event starts.'));
       if (event.canSignoff || data.access.command && event.kind==='operation') {
@@ -1128,6 +1140,26 @@ function honoursView() {
   if (!nominations.length) review.append(el('p','No recommendations yet.'));
 }
 
+function feedback() {
+  if (data.feedbackEvents?.length) {
+    const editor=form(card(content,'Leave anonymous training feedback'));
+    const event=field(editor,'Training session',{choices:data.feedbackEvents.map(row=>[row.key,row.title+' · '+new Date(row.start).toLocaleDateString('en-GB',{timeZone:'Europe/London'})]),required:true});
+    const rating=field(editor,'Rating out of 10',{choices:Array.from({length:10},(_,i)=>[String(i+1),String(i+1)]),required:true});
+    const comments=field(editor,'Comments',{type:'textarea',limit:1200,required:true});
+    submit(editor,'Send anonymous feedback',()=>({action:'training-review',event:event.value,rating:Number(rating.value),comments:comments.value}),'Anonymous feedback sent for approval.');
+  } else content.append(el('p','Sessions appear here once you have been marked attended.'));
+  for (const item of data.personalFeedback??[]) {
+    const box=card(content,item.title+' · '+item.status);
+    box.append(el('p',item.comments));
+  }
+  for (const item of data.feedbackQueue??[]) {
+    const box=card(content,item.title+' · '+item.rating+'/10');
+    box.append(el('p',item.comments));
+    for (const decision of ['approve','deny']) box.append(button(decision==='approve'?'Approve and post':'Deny',()=>
+      save(()=>({action:'training-review-decision',id:item.id,decision}))));
+  }
+}
+
 function render() {
   content.replaceChildren();
   const pageTitle=document.querySelector('#unit-title');
@@ -1136,7 +1168,7 @@ function render() {
     content.append(el('p','This area is unavailable for your roles.'));
     return;
   }
-  const routes={orders,taskings,applications,progress,courses:candidateRecords,records:candidateRecords,training:trainingSchedule,attendance,gm,command,
+  const routes={feedback,orders,taskings,applications,progress,courses:candidateRecords,records:candidateRecords,training:trainingSchedule,attendance,gm,command,
     honours:honoursView,'honours-review':honoursView,'application-review':applications,'application-forms':applicationForms};
   routes[view]();
 }

@@ -11,6 +11,7 @@ import time
 
 BASE = pathlib.Path("/home/amp/.ampdata/instances")
 FEED = pathlib.Path("/run/tag-amp-join/servers.json")
+CACHE = pathlib.Path("/var/lib/tag-amp-join/last-known.json")
 INSTANCES = {"s1": "TAGTraining01", "s2": "TAGOperations01"}
 TICKS = os.sysconf("SC_CLK_TCK")
 
@@ -106,12 +107,15 @@ def main():
     servers = {}
     status = {}
     players = {}
-    configured = {}
+    try:
+        configured = json.loads(CACHE.read_text())
+    except (OSError, ValueError):
+        configured = {}
     matches = active_servers()
     for key in INSTANCES:
         processes = matches.get(key, [])
         status[key] = 'no matching running Reforger process' if not processes else 'multiple matching Reforger processes'
-        if not processes:
+        if len(processes) <= 1:
             try:
                 password, _ = read_password(BASE / INSTANCES[key] / "arma-reforger/1874900/Configs/serverconfig.json")
                 configured[key] = password
@@ -136,6 +140,15 @@ def main():
                 status[key] = 'saved config is newer than the running process, or the join password is invalid'
         except (OSError, ValueError, KeyError, TypeError):
             status[key] = 'could not read the game config'
+    if CACHE.parent.exists():
+        with tempfile.NamedTemporaryFile(dir=CACHE.parent, delete=False, mode="w") as saved:
+            path = pathlib.Path(saved.name)
+            try:
+                json.dump(configured, saved)
+                saved.flush()
+                path.replace(CACHE)
+            finally:
+                path.unlink(missing_ok=True)
     with tempfile.NamedTemporaryFile(dir=FEED.parent, delete=False, mode="w") as file:
         path = pathlib.Path(file.name)
         try:

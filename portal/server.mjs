@@ -972,6 +972,7 @@ async function unitContext(member) {
         confirmed:[...new Set(Object.values(event.seats??{}).filter(item=>item?.status==='confirmed'&&item.memberId).map(item=>item.memberId))],
         leads:Object.entries(leaderMembers).map(([id,groups])=>({id,groups,name:members[id]?.name??'TAG leader'})),
         people:registerPeople(event,sunday?'sunday':'training',groups).map(([person])=>person),candidates:recruits,
+        instructors:Object.entries(event.bookings??{}).filter(([person,type])=>type==='cadre' && event.attendance?.[person]?.status!=='absent').map(([person])=>person),
         basicStage,qualification,repeat:event.repeat,scheduleActor:event.scheduleActor,squadLeaderScope:event.squadLeaderScope,repeatStopped:!!event.repeatStopped,priorityLimit:event.priorityLimit,results:record(event.results),
         marks:Object.fromEntries(Object.entries(record(event.attendance)).map(([person,mark])=>[person,mark?.status])),
         onLeave(person) {
