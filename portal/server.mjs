@@ -38,7 +38,7 @@ const maxAge = 4 * 3600;
 const staffPages = ['/staff/','/staff/administration/','/staff/training/','/staff/operations/','/staff/administration/tools/','/staff/training/tools/','/staff/operations/tools/'];
 const staffTools = {
   '/staff/administration/tools/':['members','roster','assignments','leave','review','history'],
-  '/staff/training/tools/':['platoon'],
+  '/staff/training/tools/':['platoon','events'],
   '/staff/operations/tools/':['create','events','attendance','campaign'],
 };
 function returnPath(value) {
@@ -289,6 +289,7 @@ function staffLanding(response,path,access) {
     ...(access.command||access.cadre?[
       ['Courses & assessment forms',unit('courses'),'Create course templates, upload materials and build assessment forms.'],
       ['Schedule training',unit('training'),'Create Basic Training, specialist or squad sessions and choose who to invite.'],
+      ['Manage training events',tools('events','training'),'Edit, cancel or delete training sessions you organise.'],
       ['Attendance & sign-off',unit('attendance'),'Record attendance and candidate results.'],
     ]:[]),
     ...(!access.command&&!access.cadre&&access.squadLeader?[
@@ -347,10 +348,11 @@ async function dashboardAction(request, response, member) {
   try { input = JSON.parse(raw); } catch { return reply(response, 400, 'Invalid request.'); }
   if (!input || !['attendance','confirm-standing','leave','withdraw-leave','edit-leave','approve-leave','standing','event-standing','event-unassign','members','sunday','training','cancel-event','delete-event','archive-event','edit-event','member-admin','member-rank','member-service','member-role','roster-unit','roster-element','campaign-release','member-details'].includes(input.action)) return reply(response, 400, 'Invalid action.');
   const access = accessFor(member);
-  if ((!['confirm-standing','leave','withdraw-leave','edit-leave','member-details'].includes(input.action) && access === 'Member') ||
+  const trainingEventAction=input.values?.kind==='training' && ['edit-event','cancel-event','delete-event'].includes(input.action) && unitNavigation(member).cadre;
+  if (!trainingEventAction && ((!['confirm-standing','leave','withdraw-leave','edit-leave','member-details'].includes(input.action) && access === 'Member') ||
       (['standing','event-standing','event-unassign','members','delete-event','archive-event','member-admin','member-rank','member-service','member-role','roster-unit','roster-element','campaign-release'].includes(input.action) && access !== 'Command') ||
       (['leave','withdraw-leave','edit-leave'].includes(input.action) && input.values?.member != null && input.values.member !== member.user.id && access === 'Member') ||
-      (input.action === 'member-details' && input.values?.member != null && input.values.member !== member.user.id && access !== 'Command')) {
+      (input.action === 'member-details' && input.values?.member != null && input.values.member !== member.user.id && access !== 'Command'))) {
     return reply(response, 403, 'Staff access required.');
   }
   try {
@@ -509,13 +511,13 @@ async function memberData(member, view) {
     return typeof label === 'string' && label ? rankedName(label,names[memberId]?.rank) : 'Member · ' + String(memberId).slice(-6);
   };
   const releases = Object.entries(records(rosterData.publicCampaign)).sort(([,a],[,b])=>b.publishedAt-a.publishedAt);
-  const staff = access === 'Member' || view !== 'staff' ? null : {
-    campaignReleases:access==='Command' ? releases.map(([key,entry])=>({key,...entry})) : [],
-    managedEvents: [
+  const managedEvents = [
       ...Object.entries(rosterData.events).map(([key,event]) => [key,event,'sunday']),
       ...Object.entries(rosterData.cancelledEvents ?? {}).map(([key,event]) => [key,event,'sunday']),
       ...Object.entries(training).map(([key,event]) => [key,event,'training']),
-    ].filter(([,event]) => event.start > now || event.cancelledAt || access === 'Command')
+    ].filter(([,event,kind]) => (view!=='training-events' || kind==='training') &&
+      (access==='Command' || kind==='sunday' || event.scheduleActor===id))
+      .filter(([,event]) => event.start > now || event.cancelledAt || access === 'Command')
       .sort(([,a],[,b]) => b.start-a.start).map(([key,event,kind]) => {
         const cancelled = Boolean(event.cancelledAt);
         const archived = Boolean(event.archivedAt);
@@ -524,12 +526,15 @@ async function memberData(member, view) {
         const hasBookings = kind === 'sunday' ? Object.values(event.seats ?? {}).some(seat => seat.status === 'confirmed')
           : Object.keys(event.bookings ?? {}).length;
         return { key, kind, title:event.title || event.type, start:event.start, cancelled, archived,
-          groups:event.groups ?? [], recruitSlots:event.recruitSlots, cadreSlots:event.cadreSlots,
+          groups:event.groups ?? [], details:event.details, allowInvites:!event.squadLeaderScope, recruitSlots:event.recruitSlots, cadreSlots:event.cadreSlots,
           canEdit:!cancelled && !archived && event.start>now,
           canArchive:access === 'Command' && !archived && !cancelled && event.start <= now,
           canCancel:!cancelled && event.start > now,
-          canDelete:access === 'Command' && !autoWednesday && !hasRecords && (cancelled || !hasBookings) };
-      }).filter(event => event.canCancel || event.canDelete || event.canArchive || event.cancelled),
+          canDelete:(access==='Command'||kind==='training'&&event.scheduleActor===id) && !autoWednesday && !hasRecords && (cancelled || !hasBookings) };
+      }).filter(event => event.canCancel || event.canDelete || event.canArchive || event.cancelled);
+  const staff = access === 'Member' || view !== 'staff' ? null : {
+    campaignReleases:access==='Command' ? releases.map(([key,entry])=>({key,...entry})) : [],
+    managedEvents,
 
     leaveRequests: [...Object.keys(leaveRanges).flatMap(memberId => rangesFor(memberId).map(entry => ({
       memberId, name:name(memberId), from:entry.from, to:entry.to, reason:entry.reason, approved:true,
@@ -629,7 +634,7 @@ async function memberData(member, view) {
   return {
     displayName:rankedName(currentName,names[id]?.rank), editName:baseDisplayName(currentName,names[id]?.rank), medals:directory[id]?.medals ?? 0, streak:directory[id]?.streak ?? 0,
     recordsDelayed: roster.unavailable || trainingResult.unavailable || profileResult.unavailable,
-    progression, mainOps, historicalOperations, access, leave, staff, nextAction, decorations:decorations(id),
+    progression, mainOps, historicalOperations, access, leave, staff:view==='training-events'?{managedEvents,groups:[]}:staff, nextAction, decorations:decorations(id),
     unitDashboard:Object.values(unitNavigation(member)).some(Boolean),
     myCard:toCard(id,{name:currentName,status:progression}),
     mySchedule:[...upcomingOperations,...upcomingTraining].filter(event=>['Attending','Awaiting confirmation','Booked','Waitlisted'].includes(event.status))
@@ -769,8 +774,10 @@ const server = createServer(async (request, response) => {
       if (removed && !(Date.parse(member.joined_at)>removed)) return reply(response,403,'TAG membership required.');
       const access=unitNavigation(member);
       if (!Object.hasOwn(staffTools,path)) return staffLanding(response,path,access);
-      if (!access.administrative) return reply(response,403,'Staff access required.');
       const tool=url.searchParams.get('tool')||'attendance';
+      if (!access.administrative && !(path==='/staff/training/tools/' && tool==='events' && access.cadre)) {
+        return reply(response,403,'Staff access required.');
+      }
       if (!staffTools[path].includes(tool)) return reply(response,404,'Management tool not found.');
       if (['members','roster','assignments','campaign'].includes(tool) && !access.command) {
         return reply(response,403,'Command access required.');
@@ -811,6 +818,7 @@ const server = createServer(async (request, response) => {
         return reply(response,401,'TAG membership required.');
       }
       const view=url.searchParams.get('view');
+      if (view==='training-events' && !unitNavigation(member).cadre && accessFor(member)!=='Command') return reply(response,403,'Training access required.');
       if (view==='staff' && accessFor(member)==='Member') return reply(response,403,'Staff access required.');
       return reply(response, 200, JSON.stringify(await memberData(member,view)), 'application/json; charset=utf-8');
     }

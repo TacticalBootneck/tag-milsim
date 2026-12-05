@@ -143,7 +143,7 @@ function sessionPost(id, session) {
     embeds: [{
       color: 0x507747,
       title: session.trainingTrack==='squad'?'TAG Squad Training':session.trainingTrack==='unit'?'TAG Unit Training':isSpecialist(session) ? 'TAG Specialist Training' : 'TAG Basic Training'+(stage?' '+stage.toUpperCase():''),
-      description: closed ? `${safeType}\n\n**Signups closed**` : safeType,
+      description: [safeType,session.details,closed?'**Signups closed**':null].filter(Boolean).join('\n\n'),
       fields: [
         { name: 'Starts', value: `<t:${stamp}:F> · <t:${stamp}:R>` },
         { name: session.trainingTrack?'Attendee places':isSpecialist(session) ? 'Trainee slots' : 'Recruit slots', value: availability('recruit', session.recruitSlots), inline: true },
@@ -702,7 +702,7 @@ async function handleCreationWizard(interaction) {
       const role = await interaction.guild.roles.fetch(session.qualificationRoleId);
       if (!qualificationAssignable(role, interaction.guild)) return await interaction.editReply('The qualification role is unavailable or cannot be assigned. Check /tag course and the role hierarchy.');
     }
-    saveSession(id, { ...session, channelId });
+    saveSession(id, { ...session, channelId, scheduleActor:interaction.user.id });
     const message = await channel.send(sessionPost(id, session));
     creationDrafts.delete(id);
     saveSession(id, { ...sessions[id], messageId: message.id });
@@ -2274,6 +2274,7 @@ async function recordLeave(id, event, key, member, reason, returnDate, requestId
     responses: { ...event.responses, [member]: { status: 'declined', seat: key, at: Date.now() } },
     loa: { ...event.loa, [member]: { reason, returnDate, submittedAt: Date.now(), approved: false } },
     coverPending: { ...event.coverPending, [key]: requestId } });
+  queueLeaveNotice(member,'for '+event.title+' on <t:'+Math.floor(event.start/1000)+':F>');
   if (LOA_STAFF_CHANNEL_ID) {
     try {
       const channel = await client.channels.fetch(LOA_STAFF_CHANNEL_ID);
@@ -2892,6 +2893,68 @@ async function refreshTagLinks(guild) {
   if (!message.pinned) await message.pin();
 }
 
+function trainingNoticeRecipients(event) {
+  return [...Object.keys(event.bookings??{}),...Object.keys(event.waitlist??{}),
+    ...Object.entries(event.inviteStatus??{}).filter(([,status])=>status==='sent').map(([id])=>id)];
+}
+
+function eventUpdateText(event,start,title,details,recruitSlots,cadreSlots) {
+  const timing=start===event.start?'Starts <t:'+Math.floor(start/1000)+':F>'
+    :'New start <t:'+Math.floor(start/1000)+':F> (was <t:'+Math.floor(event.start/1000)+':F>)';
+  return ['Event updated · '+title,timing,
+    recruitSlots===undefined?null:'Places: '+recruitSlots+' participants, '+cadreSlots+' cadre',details].filter(Boolean).join('\n');
+}
+
+function queueEventNotice(recipients,content) {
+  const notices={...sundayData.eventNotices};
+  for (const recipient of new Set(recipients.filter(id=>/^\d{17,20}$/.test(id??'')))) {
+    notices[randomUUID()]={recipient,content};
+  }
+  saveSunday({...sundayData,eventNotices:notices});
+}
+
+function queueLeaveNotice(id,coverage) {
+  const assignments=Object.entries(sundayData.standing??{});
+  const [ownSlot]=assignments.find(([,member])=>member===id)??[];
+  const leader=(group,pattern)=>assignments.find(([slot,member])=>{
+    const [key,position]=slot.split(':');
+    const element=rosterGroups[key];
+    return member!==id && (group===null||group===key) && element && !element.archived &&
+      !element.removed?.includes(Number(position)) && pattern.test(element.slots[Number(position)-1]??'');
+  })?.[1];
+  const seen=new Set();
+  let group=ownSlot?.split(':')[0], commander;
+  while (group && !seen.has(group)) {
+    seen.add(group);
+    commander=leader(group,/^(?:squad leader|detachment lead|platoon commander)\b/i);
+    if (commander) break;
+    group=rosterGroups[group]?.parent;
+  }
+  if (!commander && ownSlot && !/^platoon commander\b/i.test(rosterGroups[ownSlot.split(':')[0]]?.slots[Number(ownSlot.split(':')[1])-1]??'')) {
+    commander=leader(null,/^platoon commander\b/i);
+  }
+  if (commander) queueEventNotice([commander],'<@'+id+'> submitted an LOA '+coverage+'.');
+}
+
+async function deliverEventNotices(guild) {
+  for (const [key,{recipient,content}] of Object.entries(sundayData.eventNotices??{}).slice(0,24)) {
+    try {
+      const member=await jobMember(guild,recipient,true);
+      if (member && !member.pending && !member.user.bot) await member.send({
+        content,allowedMentions:safeMentions,nonce:key.replaceAll('-','').slice(0,25),enforceNonce:true,
+      });
+    } catch (error) {
+      if (![10007,50007].includes(error.code)) {
+        console.warn('Event notice delivery failed:',error.code??error.name);
+        continue;
+      }
+    }
+    const eventNotices={...sundayData.eventNotices};
+    delete eventNotices[key];
+    saveSunday({...sundayData,eventNotices});
+  }
+}
+
 async function workflowTick(guild) {
   if (workflowsBusy) return;
   workflowsBusy = true;
@@ -2901,6 +2964,7 @@ async function workflowTick(guild) {
       ['Participation policy',()=>checkParticipation(guild)],
       ['Wednesday publishing',publishWednesdays],
       ['Training notifications',()=>trainingNotifications(guild)],
+      ['LOA and event update DMs',()=>deliverEventNotices(guild)],
       ['Game join details',()=>updateGameJoinDetails(guild)],
       ['Game password changes',()=>notifyPasswordChanges(guild)],
       ['TAG links card',()=>refreshTagLinks(guild)],
@@ -3539,7 +3603,15 @@ function startWebsiteBridge(guild) {
         return send(200,[...channels.values()].filter(channel=>trainingChannelAllowed(channel,guild,member))
           .map(({id,name})=>({id,name})).sort((a,b)=>a.name.localeCompare(b.name)));
       }
-      if (!['leave','withdraw-leave','edit-leave','member-details'].includes(action) && !staff) return send(403, 'Staff access required.');
+      const managesEvent=['edit-event','cancel-event','delete-event','archive-event'].includes(action);
+      if (managesEvent && !command) {
+        const owned=values.kind==='training' && (sessions[values.event]??cancelledSessions[values.event])?.scheduleActor===actor;
+        const sundayStaff=values.kind==='sunday' && staff && ['edit-event','cancel-event'].includes(action);
+        if (!sundayStaff && (action==='archive-event' || !owned || !canOpenSignoff(member))) {
+          return send(403,'Only Command or the event’s Training Cadre organiser can manage it.');
+        }
+      }
+      if (!managesEvent && !['leave','withdraw-leave','edit-leave','member-details'].includes(action) && !staff) return send(403, 'Staff access required.');
       if (['attendance','approve-leave'].includes(action) &&
           !/^[a-zA-Z0-9-]{1,63}$/.test(values.event ?? '')) return send(400, 'Choose an existing event.');
       if (['attendance','approve-leave'].includes(action) &&
@@ -3572,6 +3644,7 @@ function startWebsiteBridge(guild) {
             [target]: [...current, { from, to, reason, submittedAt:Date.now() }],
           };
           saveSunday({ ...sundayData, leaveRanges });
+          queueLeaveNotice(target,'from '+from+' through '+to);
         }
         for (const [id,event] of Object.entries(sundayData.events)) {
           if (event.start > Date.now()) applyApprovedLeave(id,event);
@@ -3782,6 +3855,11 @@ function startWebsiteBridge(guild) {
         return send(200,values.remove===true?'Campaign entry removed.':'Campaign entry published.');
       }
       if (action === 'edit-event') {
+        if (values.kind==='training' && Array.isArray(values.invitePeople)) {
+          if (values.invitePeople.length>20 || values.invitePeople.some(id=>typeof id!=='string'||!/^\d{17,20}$/.test(id))) return send(400,'Enter up to 20 Discord member IDs.');
+          const people=await Promise.all(values.invitePeople.map(id=>guild.members.fetch({user:id,force:true}).catch(()=>null)));
+          if (people.some(person=>!person || person.pending || person.user.bot)) return send(400,'Choose current TAG members to invite.');
+        }
         const result = editWebsiteEvent(values);
         return send(result.status,result.message);
       }
@@ -3815,7 +3893,6 @@ function startWebsiteBridge(guild) {
         return send(200, await nicknameResult(guild,target.id,'TAG display name saved.'));
       }
       if (['cancel-event','delete-event','archive-event'].includes(action)) {
-        if (action !== 'cancel-event' && !command) return send(403, 'Command access required.');
         const result = await retireWebsiteEvent(values, actor, action);
         return send(result.status, result.message);
       }
@@ -3890,7 +3967,7 @@ function startWebsiteBridge(guild) {
           return send(409, 'This training session is already scheduled.');
         }
         const id = webEventId();
-        saveSession(id, { ...session, channelId });
+        saveSession(id, { ...session, channelId, scheduleActor:actor });
         try {
           const message = await channel.send(sessionPost(id, session));
           saveSession(id, { ...sessions[id], messageId: message.id });
@@ -3970,13 +4047,10 @@ async function retireWebsiteEvent(values, actor, action) {
   const title = event.title ?? event.type;
   const post = sunday ? event.postId : event.messageId;
   const channelId = sunday ? event.postChannelId ?? UPCOMING_OPS_CHANNEL_ID : trainingChannelId(event);
-  if (!remove) {
-    const memberIds = sunday ? Object.values(event.seats ?? {}).map(seat => seat.memberId).filter(Boolean)
-      : Object.keys(event.bookings ?? {});
-    void Promise.allSettled([...new Set(memberIds)].map(async id => {
-      const user = await client.users.fetch(id);
-      await sendPrivate(user, `Cancelled · ${title} · <t:${Math.floor(event.start / 1000)}:F>`);
-    }));
+  if (!event.cancelledAt && event.start>Date.now()) {
+    const memberIds = sunday ? Object.values(event.seats ?? {}).map(seat => seat.memberId)
+      : trainingNoticeRecipients(event);
+    queueEventNotice(memberIds,`Cancelled · ${title} · <t:${Math.floor(event.start / 1000)}:F>`);
   }
   const done = remove ? 'Test event deleted.' : 'Event cancelled and saved in history.';
   if (!post || !channelId) return fail(200, done);
@@ -4014,13 +4088,25 @@ function editWebsiteEvent(values) {
   }
   if (!sunday) {
     const { recruitSlots, cadreSlots } = values;
+    const title=typeof values.title==='string'?values.title.trim():event.type;
+    const details=typeof values.details==='string'?values.details.trim():event.details;
+    if (!title || title.length>80 || (details?.length??0)>1000) return fail(400,'Enter a title and up to 1,000 characters of details.');
+    const invitePeople=values.invitePeople??[];
+    if (!Array.isArray(invitePeople) || (invitePeople.length && event.squadLeaderScope)) return fail(400,'This event cannot take direct invitations.');
     const booked = Object.values(event.bookings ?? {});
     if (![recruitSlots,cadreSlots].every(n=>Number.isInteger(n)&&n>=0&&n<=99) || recruitSlots+cadreSlots===0 ||
         recruitSlots < booked.filter(x=>x==='recruit').length || cadreSlots < booked.filter(x=>x==='cadre').length) {
       return fail(400,'Choose capacities that fit current bookings.');
     }
     const repeatDate=event.repeat&&start!==event.start?{repeatDay:date,repeatTime:hour+':'+minute,repeatAnchor:Number(date.slice(-2))}:{};
-    saveSession(id,{ ...event,start,recruitSlots,cadreSlots,...repeatDate,reminders:start===event.start?event.reminders:{} });
+    const invitedPeople=[...new Set([...(event.invitedPeople??[]),...invitePeople])];
+    if (start!==event.start || title!==event.type || (details??'')!==(event.details??'') ||
+        recruitSlots!==event.recruitSlots || cadreSlots!==event.cadreSlots) {
+      queueEventNotice(trainingNoticeRecipients(event),eventUpdateText(event,start,title,details,recruitSlots,cadreSlots));
+    }
+    saveSession(id,{ ...event,start,type:title,stage:trainingStage(event),details,invitedPeople,
+      inviteRecipients:[...new Set([...(event.inviteRecipients??inviteRecipients(event)),...invitePeople])],
+      recruitSlots,cadreSlots,...repeatDate,reminders:start===event.start?event.reminders:{} });
     void updateTrainingCard(id).catch(error=>console.error('Training edit card update failed:',error.message));
   } else {
     const { title, groups } = values;
@@ -4041,6 +4127,10 @@ function editWebsiteEvent(values) {
       for (const [key, seat] of Object.entries(seats)) {
         if (seat.confirmBy) seats[key] = { ...seat,confirmBy:schedule.confirmBy };
       }
+    }
+    if (start!==event.start || title.trim()!==event.title || selected.join()!==event.groups.join()) {
+      queueEventNotice([...Object.values(event.seats).map(seat=>seat.memberId),...Object.keys(event.responses??{})],
+        eventUpdateText(event,start,title.trim()));
     }
     saveSundayEvent(id,{ ...event,...schedule,start,title:title.trim(),groups:selected,seats });
   }
@@ -4515,7 +4605,7 @@ async function advanceTrainingSeries(now) {
       if (!sessions[id] || sessions[id].repeatStopped || sessions[id].repeatNext) continue;
 
       const session=pending?.[1]??{
-        type:prior.type,stage:prior.stage,unitQualification:prior.unitQualification,trainingTrack:prior.trainingTrack,
+        type:prior.type,details:prior.details,stage:prior.stage,unitQualification:prior.unitQualification,trainingTrack:prior.trainingTrack,
         start:next.start,channelId:trainingChannelId(prior),customPostingChannel:prior.customPostingChannel,scheduleActor:prior.scheduleActor,
         recruitSlots:prior.recruitSlots,cadreSlots:prior.cadreSlots,priorityLimit:prior.priorityLimit,bookings:{},
         repeat:prior.repeat,repeatSeries:prior.repeatSeries,repeatPrevious:id,repeatDay:next.day,repeatTime:prior.repeatTime,

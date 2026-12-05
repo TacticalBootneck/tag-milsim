@@ -1,4 +1,5 @@
-const view = document.body.dataset.view ?? 'member';
+const trainingEventTool = location.pathname==='/staff/training/tools/' && new URLSearchParams(location.search).get('tool')==='events';
+const view = trainingEventTool?'training-events':document.body.dataset.view ?? 'member';
 const status = document.querySelector('#member-status');
 const shortDate = new Intl.DateTimeFormat('en-GB', {timeZone: 'Europe/London', dateStyle: 'medium'});
 const format = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', dateStyle: 'medium', timeStyle: 'short' });
@@ -30,13 +31,13 @@ async function loadDashboard(fresh = false) {
     const nextAction = document.querySelector('#next-action');
     if (nextAction) nextAction.hidden = true;
     staffView({staff:null});
-    if (view === 'staff') {
+    if ((view === 'staff' || trainingEventTool)) {
       document.querySelector('#roster-content').replaceChildren();
       refreshAccess.hidden = true;
     }
     const staffLink = document.querySelector('#staff-nav');
     if (staffLink) staffLink.hidden = true;
-    if (response.status === 403 && view === 'staff') {
+    if (response.status === 403 && (view === 'staff' || trainingEventTool)) {
       status.textContent = 'Staff access is required to open this management tool.';
       return;
     }
@@ -70,7 +71,7 @@ async function loadDashboard(fresh = false) {
     list('roster-content',rosterCards(data),'No roster positions have been configured.');
     return;
   }
-  if (view==='staff') {
+  if (view==='staff' || trainingEventTool) {
     if (staffTool==='assignments' && data.access==='Command') {
       document.querySelector('#assignments').hidden=false;
       list('roster-content',rosterCards(data),'No roster positions have been configured.');
@@ -583,10 +584,19 @@ function eventEditor(event, groups, events) {
     form.append(choices);
     details = () => ({title:title.value,groups:[...choices.querySelectorAll('input:checked')].map(choice=>choice.value)});
   } else {
+    const title = field(form,'Title',input('text',event.title));
+    title.required=true;
+    title.maxLength=80;
+    const notes=node('textarea','');
+    notes.value=event.details??'';
+    notes.maxLength=1000;
+    field(form,'Event details',notes);
+    const invites=event.allowInvites?field(form,'Invite more members (Discord user IDs, separated by commas)',input('text','')):null;
     const recruit = field(form,'Participant places',input('number',String(event.recruitSlots ?? 0)));
     const cadre = field(form,'Cadre places',input('number',String(event.cadreSlots ?? 0)));
     for (const control of [recruit,cadre]) { control.min='0'; control.max='99'; control.required=true; }
-    details = () => ({recruitSlots:recruit.valueAsNumber,cadreSlots:cadre.valueAsNumber});
+    details = () => ({title:title.value,details:notes.value,recruitSlots:recruit.valueAsNumber,cadreSlots:cadre.valueAsNumber,
+      invitePeople:invites?.value.split(/[\s,]+/).filter(Boolean)??[]});
   }
   const submit = button('Save event');
   submit.type = 'submit';
@@ -826,7 +836,7 @@ function managedEvents(events, groups) {
     if (event.canCancel) {
       const cancel = button('Cancel event', true);
       cancel.onclick = () => {
-        if (window.confirm(`Cancel ${event.title}? Signups will close and booked members will be notified where DMs are available.`)) {
+        if (window.confirm(`Cancel ${event.title}? Signups will close and members who booked or received an invite will be notified where DMs are available.`)) {
           void save('cancel-event', values, cancel);
         }
       };
@@ -842,7 +852,7 @@ function managedEvents(events, groups) {
       controls.append(archive);
     }
     if (event.canDelete) {
-      const remove = button('Delete test event', true);
+      const remove = button('Delete event', true);
       remove.onclick = () => {
         if (window.prompt(`Permanently delete ${event.title}? Type DELETE to confirm.`) === 'DELETE') {
           void save('delete-event', values, remove);

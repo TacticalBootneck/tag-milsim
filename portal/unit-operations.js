@@ -1120,6 +1120,10 @@ function honoursView() {
       void save(()=>({action:'honour-nomination',id:nominationId,member:nominee.value,award:award.value,event:operation.value,
         detail:detail.value,evidence:evidence.value}),'Recommendation sent to TAG Commander for review.');
     };
+    const guide=card(content,'What each medal recognises');
+    const descriptions=el('dl');
+    for (const item of catalogue) descriptions.append(el('dt',item.title),el('dd',item.criteria));
+    guide.append(descriptions);
     return;
   }
   if (!data.honoursReview) return;
