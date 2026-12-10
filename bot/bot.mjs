@@ -1183,12 +1183,20 @@ function rememberDiscordMember(member) {
 
 client.on(Events.GuildMemberAdd, rememberDiscordMember);
 client.on(Events.GuildMemberUpdate, (_,member)=>rememberDiscordMember(member));
+const policyDepartures = new Map();
 client.on(Events.GuildMemberRemove, member=>{
   if (member.guild.id!==TAG_TEST_SERVER_ID) return;
   if (directorySync) namesChangedDuringSync.set(member.id,null);
   const names={...sundayData.discordMemberNames};
   const roles={...sundayData.discordMemberRoles};
   const unitDirectory={...sundayData.unitDirectory};
+  if (!member.user?.bot) {
+    const policy=policyDepartures.get(member.id);
+    policyDepartures.delete(member.id);
+    queueStaffNotice(policy
+      ? '<@'+member.id+'> was removed from TAG Discord · '+policy+'.'
+      : '<@'+member.id+'> is no longer in TAG Discord (left or was removed).');
+  }
   delete names[member.id];
   delete roles[member.id];
   delete unitDirectory[member.id];
@@ -2275,16 +2283,7 @@ async function recordLeave(id, event, key, member, reason, returnDate, requestId
     loa: { ...event.loa, [member]: { reason, returnDate, submittedAt: Date.now(), approved: false } },
     coverPending: { ...event.coverPending, [key]: requestId } });
   queueLeaveNotice(member,'for '+event.title+' on <t:'+Math.floor(event.start/1000)+':F>');
-  if (LOA_STAFF_CHANNEL_ID) {
-    try {
-      const channel = await client.channels.fetch(LOA_STAFF_CHANNEL_ID);
-      if (channel?.guildId === TAG_TEST_SERVER_ID && channel.isSendable()) {
-        await channel.send({content:'LOA submitted by <@'+member+'> for **'+event.title+'**. View it with /tag loa.', allowedMentions:safeMentions});
-      }
-    } catch (error) {
-      console.error('LOA staff notification failed:',error.message);
-    }
-  }
+
 }
 
 const resultLocks = new Set();
@@ -2630,17 +2629,12 @@ function pendingAttendanceMilestones(memberId, count, sent) {
   return milestones.filter(milestone => !sent[milestone.key]);
 }
 
-async function notifyStaffAttendanceMilestones() {
-  const channelId = MILESTONE_STAFF_CHANNEL_ID || LOA_STAFF_CHANNEL_ID;
-  if (!channelId) return;
+async function notifyStaffAttendanceMilestones(guild) {
   const pending = Object.entries(sundayData.probationAwards ?? {}).flatMap(([memberId, award]) =>
     award.complete ? pendingAttendanceMilestones(memberId, opsCount(memberId), sundayData.attendanceMilestones ?? {})
       .map(milestone => ({ memberId, ...milestone })) : []);
   if (!pending.length) return;
-  const channel = await client.channels.fetch(channelId);
-  if (!channel?.isSendable() || channel.guildId !== TAG_TEST_SERVER_ID) {
-    throw new Error('The staff milestone channel must be writable in TAG MILSIM.');
-  }
+  const channel = await staffNotificationsChannel(guild);
   for (const milestone of pending) {
     const nonce = createHash('sha256').update('tag-attendance:' + milestone.key).digest('hex').slice(0, 24);
     await channel.send({
@@ -2913,7 +2907,47 @@ function queueEventNotice(recipients,content) {
   saveSunday({...sundayData,eventNotices:notices});
 }
 
+async function removeForPolicy(member,reason) {
+  policyDepartures.set(member.id,reason);
+  try { await member.kick(reason); }
+  catch (error) { policyDepartures.delete(member.id); throw error; }
+  setTimeout(()=>policyDepartures.delete(member.id),60_000).unref();
+}
+
+function queueStaffNotice(content) {
+  saveSunday({...sundayData,staffNotices:{...sundayData.staffNotices,[randomUUID()]:{content}}});
+}
+
+async function staffNotificationsChannel(guild, preferred) {
+  const configured=opsState()?.settings.channel || MILESTONE_STAFF_CHANNEL_ID || LOA_STAFF_CHANNEL_ID || preferred;
+  const privateText=channel=>channel?.guildId===guild.id && channel.isSendable() &&
+    channel.permissionsFor?.(guild.roles.everyone)?.has('ViewChannel')===false;
+  if (configured) {
+    const channel=await guild.channels.fetch(configured);
+    if (privateText(channel)) return channel;
+    throw new Error('Configured staff notification channel must be private and sendable.');
+  }
+  const channels=await guild.channels.fetch();
+  const matches=[...channels.values()].filter(channel=>privateText(channel) && /^staff[-_ ]notifications?(?:[-_ ]channel)?$/i.test(channel.name));
+  if (matches.length!==1) throw new Error('Set the private notification channel in Command settings.');
+  return matches[0];
+}
+
+async function deliverStaffNotices(guild) {
+  const notices=Object.entries(sundayData.staffNotices??{}).slice(0,24);
+  if (!notices.length) return;
+  const channel=await staffNotificationsChannel(guild);
+  for (const [key,{content}] of notices) {
+    await channel.send({content,allowedMentions:safeMentions,nonce:key.replaceAll('-','').slice(0,25),enforceNonce:true});
+    const staffNotices={...sundayData.staffNotices};
+    delete staffNotices[key];
+    saveSunday({...sundayData,staffNotices});
+  }
+}
+
 function queueLeaveNotice(id,coverage) {
+  const content='<@'+id+'> submitted an LOA '+coverage+'.';
+  queueStaffNotice(content);
   const assignments=Object.entries(sundayData.standing??{});
   const [ownSlot]=assignments.find(([,member])=>member===id)??[];
   const leader=(group,pattern)=>assignments.find(([slot,member])=>{
@@ -2933,7 +2967,7 @@ function queueLeaveNotice(id,coverage) {
   if (!commander && ownSlot && !/^platoon commander\b/i.test(rosterGroups[ownSlot.split(':')[0]]?.slots[Number(ownSlot.split(':')[1])-1]??'')) {
     commander=leader(null,/^platoon commander\b/i);
   }
-  if (commander) queueEventNotice([commander],'<@'+id+'> submitted an LOA '+coverage+'.');
+  if (commander) queueEventNotice([commander],content);
 }
 
 async function deliverEventNotices(guild) {
@@ -2960,11 +2994,12 @@ async function workflowTick(guild) {
   workflowsBusy = true;
   try {
     const steps = [
-      ['Staff attendance milestones',notifyStaffAttendanceMilestones],
+      ['Staff attendance milestones',()=>notifyStaffAttendanceMilestones(guild)],
       ['Participation policy',()=>checkParticipation(guild)],
       ['Wednesday publishing',publishWednesdays],
       ['Training notifications',()=>trainingNotifications(guild)],
       ['LOA and event update DMs',()=>deliverEventNotices(guild)],
+      ['Staff notifications',()=>deliverStaffNotices(guild)],
       ['Game join details',()=>updateGameJoinDetails(guild)],
       ['Game password changes',()=>notifyPasswordChanges(guild)],
       ['TAG links card',()=>refreshTagLinks(guild)],
@@ -2996,10 +3031,8 @@ function updateParticipation(id, entry) {
 
 async function sendPolicyNotice(member, message) {
   if (await sendPrivate(member.user,message)) return true;
-  const channelId=MILESTONE_STAFF_CHANNEL_ID || LOA_STAFF_CHANNEL_ID;
-  if (!channelId) return false;
-  const channel=await client.channels.fetch(channelId).catch(()=>null);
-  if (channel?.guildId!==TAG_TEST_SERVER_ID || !channel.isSendable()) return false;
+  const channel=await staffNotificationsChannel(member.guild).catch(()=>null);
+  if (!channel) return false;
   return Boolean(await channel.send({content:'Could not DM <@'+member.id+'>. Please pass on this notice: '+message,
     allowedMentions:safeMentions}).catch(()=>null));
 }
@@ -3126,7 +3159,7 @@ async function checkParticipation(guild) {
         updateParticipation(id,state);
       }
       if (!eligibleNow() || participationRole(currentMember)!==role) continue;
-      await currentMember.kick('TAG inactivity policy: '+type);
+      await removeForPolicy(currentMember,'TAG inactivity policy: '+type);
       updateParticipation(id,{...state,removedAt:Date.now()});
       releaseDepartedMember(id);
       delete directory[id];
@@ -4515,7 +4548,7 @@ async function runUnitJob(guild,key) {
           unitCheck(target.kickable,403,'Discord does not allow the bot to remove this member.');
           await sendPrivate(target.user,'Command attendance policy: you have reached the TAG removal threshold.');
           unitCheck(eligibility(),503,'Attendance case was put on hold.');
-          await target.kick('TAG rolling ten-week attendance policy');
+          await removeForPolicy(target,'TAG rolling ten-week attendance policy');
           updateParticipation(target.id,{...sundayData.participation?.[target.id],joined:target.joinedTimestamp,removedAt:Date.now()});
           releaseDepartedMember(target.id);
         } else {
@@ -4709,11 +4742,9 @@ async function deliverUnitNotice(guild,key,job) {
       throw error;
     }
   }
-  const channelId=job.destination==='orders'?UPCOMING_OPS_CHANNEL_ID:opsState()?.settings.channel || job.channel;
-  unitCheck(channelId,422,'CHANNEL_REQUIRED');
-  const channel=await guild.channels.fetch(channelId);
+  const channel=job.destination==='orders'?await guild.channels.fetch(UPCOMING_OPS_CHANNEL_ID)
+    :await staffNotificationsChannel(guild,job.channel);
   unitCheck(channel?.isSendable() && channel.guildId===guild.id,403,'Choose a sendable channel inside TAG.');
-  if (job.destination!=='orders') unitCheck(channel.permissionsFor?.(guild.roles.everyone)?.has('ViewChannel')===false,403,'The Command report channel must be private.');
   await channel.send(message);
   return 'Channel post delivered.';
 }
