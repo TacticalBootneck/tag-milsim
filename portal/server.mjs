@@ -4,9 +4,11 @@ import { honours, ribbonUrl } from './honours.mjs';
 import { createMediaStore } from './media-store.mjs';
 import { rankedName, baseDisplayName, canonicalRank } from './ranks.mjs';
 import { createServer } from 'node:http';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, chmodSync } from 'node:fs';
 import { rosterGroups, rosterSlotCode, migrateRoster } from './roster.mjs';
 
 const {
@@ -30,11 +32,48 @@ try { mediaStore = createMediaStore(process.env); }
 catch { console.warn('Campaign media configuration is incomplete or invalid. Check the five TAG_MEDIA settings in portal/.env.'); }
 const campaignWorkspace = createCampaignWorkspace({dataDir:TAG_DATA_DIR,origin:PUBLIC_ORIGIN,requestDiscord:discordRequest,mediaStore});
 const unitOperations = createUnitOperations({dataDir:TAG_DATA_DIR,origin:PUBLIC_ORIGIN,context:unitContext,sendJob:deliverUnitJob,getChannels:trainingChannels});
-const sessions = new Map();
+const sessionDir=resolve(TAG_DATA_DIR,'.portal-sessions');
+mkdirSync(sessionDir,{mode:0o700,recursive:true});
+chmodSync(sessionDir,0o700);
+const sessionStore=new DatabaseSync(resolve(sessionDir,'sessions.sqlite'));
+sessionStore.exec('CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, expires INTEGER NOT NULL, data TEXT NOT NULL)');
+const savedSession=sessionStore.prepare('SELECT data FROM sessions WHERE id=? AND expires>?');
+const writeSession=sessionStore.prepare('INSERT OR REPLACE INTO sessions VALUES (?,?,?)');
+const removeSession=sessionStore.prepare('DELETE FROM sessions WHERE id=?');
+const deleteExpiredSessions=sessionStore.prepare('DELETE FROM sessions WHERE expires<=?');
+const sessionChecks=new Map();
+const sessionId=key=>createHash('sha256').update(key).digest('hex');
+
+function getSession(key) {
+  if (typeof key!=='string'||!/^[0-9a-f]{64}$/.test(key)) return null;
+  const id=sessionId(key);
+  const row=savedSession.get(id,Date.now());
+  return row?{...JSON.parse(row.data),id}:null;
+}
+
+function persistSession(session) {
+  const {id,...data}=session;
+  writeSession.run(id,session.expires,JSON.stringify(data));
+}
+
+function getBrowserSession(request,response) {
+  const key=cookies(request)[sessionCookie];
+  const session=getSession(key);
+  if (session?.refreshToken && !sessionChecks.has(session.id) && session.expires-Date.now()<(maxAge-86400)*1000) {
+    session.expires=Date.now()+maxAge*1000;
+    persistSession(session);
+    response.setHeader('Set-Cookie',cookie(sessionCookie,key,maxAge));
+  }
+  return session;
+}
+
+function forgetSession(key) {
+  if (typeof key==='string' && /^[0-9a-f]{64}$/.test(key)) removeSession.run(sessionId(key));
+}
 const stateCookie = '__Host-tag-oauth';
 const sessionCookie = '__Host-tag-session';
 const returnCookie = '__Host-tag-return';
-const maxAge = 4 * 3600;
+const maxAge = 180 * 86400;
 const staffPages = ['/staff/','/staff/administration/','/staff/training/','/staff/operations/','/staff/administration/tools/','/staff/training/tools/','/staff/operations/tools/'];
 const staffTools = {
   '/staff/administration/tools/':['members','roster','assignments','leave','review','history'],
@@ -160,10 +199,11 @@ async function discordRequest(route, url, options) {
   }
   return response;
 }
-async function discordMember(accessToken) {
+async function discordMember(accessToken, { distinguishExpired = false } = {}) {
   const response = await discordRequest('membership', discord + '/api/v10/users/@me/guilds/' + TAG_GUILD_ID + '/member', {
     headers: { Authorization: 'Bearer ' + accessToken }, signal: AbortSignal.timeout(8000),
   });
+  if (response.status===401 && distinguishExpired) return undefined;
   if ([401, 403, 404].includes(response.status)) return null;
   if (!response.ok) throw new Error('Discord member lookup returned HTTP ' + response.status);
   const member = await response.json();
@@ -184,11 +224,11 @@ async function oauthCallback(request, response, url) {
   const token = await tokenResponse.json();
   const member = await discordMember(token.access_token);
   if (!member) return reply(response, 403, 'Join TAG MILSIM and complete Discord screening before signing in.');
-  const duration = Math.min(maxAge, Number(token.expires_in) || maxAge);
+  const duration = token.refresh_token ? maxAge : Math.min(maxAge, Number(token.expires_in) || 3600);
   const session = randomBytes(32).toString('hex');
   const old = cookies(request)[sessionCookie];
-  if (old) sessions.delete(old);
-  sessions.set(session, { token: token.access_token, memberId: member.user.id, logoutToken:randomBytes(32).toString('hex'), member, checkedAt:Date.now(), expires: Date.now() + duration * 1000 });
+  if (old) forgetSession(old);
+  persistSession({ id:sessionId(session), token: token.access_token, refreshToken:token.refresh_token, tokenExpires:Date.now()+Number(token.expires_in||3600)*1000, memberId: member.user.id, logoutToken:randomBytes(32).toString('hex'), member, checkedAt:Date.now(), expires: Date.now() + duration * 1000 });
   response.setHeader('Set-Cookie', [cookie(stateCookie, '', 0), cookie(returnCookie, '', 0), cookie(sessionCookie, session, duration)]);
   return redirect(response,savedReturn(request));
 }
@@ -237,16 +277,49 @@ function prepareRoster(value) {
     memberDetails:records(value.memberDetails), courses:records(value.courses) });
 }
 
+async function refreshDiscordSession(session) {
+  if (!session.refreshToken) return false;
+  const response=await discordRequest('token',discord+'/api/v10/oauth2/token',{
+    method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({client_id:DISCORD_CLIENT_ID,client_secret:DISCORD_CLIENT_SECRET,
+      grant_type:'refresh_token',refresh_token:session.refreshToken}),
+    signal:AbortSignal.timeout(8000),
+  });
+  const token=await response.json().catch(()=>null);
+  if ((response.status===400 && token?.error==='invalid_grant') || response.status===401) return false;
+  if (!response.ok || !token?.access_token) throw new Error('Discord token renewal is temporarily unavailable.');
+  session.token=token.access_token;
+  session.refreshToken=token.refresh_token??session.refreshToken;
+  session.tokenExpires=Date.now()+Number(token.expires_in||3600)*1000;
+  if (savedSession.get(session.id,Date.now())) persistSession(session);
+  return true;
+}
+
 async function verifiedMember(session, fresh) {
   if (session.expires <= Date.now()) return null;
-  if (!fresh && Date.now() - session.checkedAt < 60_000) return session.member;
-  if (session.check) return session.check;
-  session.check = discordMember(session.token).then(member => {
-    session.member = member;
-    session.checkedAt = Date.now();
+  if (sessionChecks.has(session.id)) return sessionChecks.get(session.id);
+  if (!fresh && Date.now()-session.checkedAt<60_000) return session.member;
+  const check=(async()=>{
+    const expired=session.tokenExpires<=Date.now()+60_000;
+    let renewed=false;
+    if (expired && session.refreshToken) {
+      renewed=await refreshDiscordSession(session);
+      if (!renewed) { removeSession.run(session.id); return null; }
+    }
+    let member=await discordMember(session.token,{distinguishExpired:true});
+    if (member===undefined && !renewed && await refreshDiscordSession(session)) member=await discordMember(session.token);
+    if (!member || member.user.id!==session.memberId) {
+      removeSession.run(session.id);
+      return null;
+    }
+    if (!savedSession.get(session.id,Date.now())) return null;
+    session.member=member;
+    session.checkedAt=Date.now();
+    persistSession(session);
     return member;
-  });
-  try { return await session.check; } finally { session.check = null; }
+  })().finally(()=>sessionChecks.delete(session.id));
+  sessionChecks.set(session.id,check);
+  return check;
 }
 
 function eventLink(channel, message) {
@@ -526,6 +599,10 @@ async function memberData(member, view) {
         const hasBookings = kind === 'sunday' ? Object.values(event.seats ?? {}).some(seat => seat.status === 'confirmed')
           : Object.keys(event.bookings ?? {}).length;
         return { key, kind, title:event.title || event.type, start:event.start, cancelled, archived,
+          ...(kind==='training'?{inviteDelivery:Object.entries(record(event.inviteStatus)).reduce((totals,[memberId,status])=>{
+            (totals[status]??=[]).push(name(memberId));
+            return totals;
+          },Object.create(null))}:{}),
           groups:event.groups ?? [], details:event.details, allowInvites:!event.squadLeaderScope, recruitSlots:event.recruitSlots, cadreSlots:event.cadreSlots,
           canEdit:!cancelled && !archived && event.start>now,
           canArchive:access === 'Command' && !archived && !cancelled && event.start <= now,
@@ -664,7 +741,7 @@ const server = createServer(async (request, response) => {
     if (path === '/auth/logout' && request.method === 'POST') {
       response.setHeader('Cache-Control', 'no-store');
       const key = cookies(request)[sessionCookie];
-      const session = sessions.get(key);
+      const session = getSession(key);
       if (session) {
         let body = '';
         for await (const chunk of request) {
@@ -674,7 +751,7 @@ const server = createServer(async (request, response) => {
         if (!equal(session.logoutToken, new URLSearchParams(body).get('logoutToken'))) {
           return reply(response, 403, 'Sign-out request expired. Return to /members/ and try again.');
         }
-        sessions.delete(key);
+        forgetSession(key);
       }
       response.setHeader('Set-Cookie', cookie(sessionCookie, '', 0));
       return redirect(response, '/members/');
@@ -720,7 +797,7 @@ const server = createServer(async (request, response) => {
     const unitFile=/^\/members\/unit-file\/[0-9a-f-]+$/.test(path);
     if (path==='/members/unit/' || path==='/api/unit-operations' || unitFile) {
       response.setHeader('Cache-Control','private, no-store');
-      const session=sessions.get(cookies(request)[sessionCookie]);
+      const session=getBrowserSession(request,response);
       const member=session?.expires>Date.now()?await verifiedMember(session,false):null;
       if (!member || member.user.id!==session.memberId) return path==='/members/unit/'?featureSignin(response,url)
         : reply(response,401,'Sign in with Discord to open TAG Unit Operations.');
@@ -733,7 +810,7 @@ const server = createServer(async (request, response) => {
     const privateImage = /^\/members\/campaign-image\/([a-f0-9-]{36})$/.exec(path);
     if (['/members/campaign/','/members/aar/','/api/campaign-workspace'].includes(path) || privateImage) {
       response.setHeader('Cache-Control','private, no-store');
-      const session = sessions.get(cookies(request)[sessionCookie]);
+      const session = getBrowserSession(request,response);
       if (!session || session.expires <= Date.now()) {
         if (path === '/members/campaign/' || path === '/members/aar/') return featureSignin(response,url);
         return reply(response,401,'Sign in with Discord to open the campaign workspace.');
@@ -766,7 +843,7 @@ const server = createServer(async (request, response) => {
     if (staffPages.some(page=>page===path+'/')) return redirect(response,path+'/'+url.search);
     if (staffPages.includes(path)) {
       response.setHeader('Cache-Control','private, no-store');
-      const session=sessions.get(cookies(request)[sessionCookie]);
+      const session=getBrowserSession(request,response);
       const member=session?.expires>Date.now()?await verifiedMember(session,false):null;
       if (!member || member.user.id!==session.memberId) return featureSignin(response,url);
       const {data:roster}=await botData('sunday-rosters.json',prepareRoster);
@@ -794,7 +871,7 @@ const server = createServer(async (request, response) => {
     if (Object.hasOwn(pages,path) || path === '/api/member' || path === '/api/member/action') {
       response.setHeader('Cache-Control','private, no-store');
       const key = cookies(request)[sessionCookie];
-      const session = sessions.get(key);
+      const session = getBrowserSession(request,response);
       if (Object.hasOwn(pages,path)) {
         if (!session || session.expires <= Date.now()) return await serve(response, './signin.html');
         const html = await readFile(new URL('./'+pages[path],import.meta.url), 'utf8');
@@ -803,10 +880,10 @@ const server = createServer(async (request, response) => {
       let member = null;
       if (session?.expires > Date.now()) {
         // The bot fetches the actor's current guild membership before handling every action.
-        member = path === '/api/member/action' ? session.member : await verifiedMember(session, url.searchParams.get('refresh') === '1');
+        member = await verifiedMember(session, url.searchParams.get('refresh') === '1');
       }
       if (!member || member.user.id !== session?.memberId) {
-        if (key) sessions.delete(key);
+        if (key) forgetSession(key);
         return reply(response, 401, 'Sign-in required');
       }
       if (path === '/api/member/action') return request.method === 'POST'
@@ -814,7 +891,7 @@ const server = createServer(async (request, response) => {
       const {data:roster}=await botData('sunday-rosters.json',prepareRoster);
       const removed=roster.participation?.[member.user.id]?.removedAt;
       if (removed && !(Date.parse(member.joined_at) > removed)) {
-        sessions.delete(key);
+        forgetSession(key);
         return reply(response,401,'TAG membership required.');
       }
       const view=url.searchParams.get('view');
@@ -841,7 +918,7 @@ const server = createServer(async (request, response) => {
   }
 });
 setInterval(() => {
-  for (const [key, value] of sessions) if (value.expires <= Date.now()) sessions.delete(key);
+  deleteExpiredSessions.run(Date.now());
 }, 600_000).unref();
 server.listen(Number(PORT), '127.0.0.1', () => console.log('TAG portal listening on loopback port ' + PORT));
 

@@ -825,6 +825,17 @@ function managedEvents(events, groups) {
     line.className = 'register-line';
     const label = node('div', '');
     label.append(node('strong', event.title), node('p', format.format(event.start) + ' UK' + (event.cancelled ? ' · Cancelled' : '')));
+    if (event.inviteDelivery) {
+      const {sent=[],dm_unavailable:blocked=[],skipped=[],ineligible=[]}=event.inviteDelivery;
+      if (sent.length||blocked.length||skipped.length||ineligible.length) {
+        const delivery=node('details','');
+        delivery.append(node('summary','Invite DMs · '+sent.length+' sent · '+(blocked.length+skipped.length+ineligible.length)+' undelivered'));
+        for (const [heading,people] of [['Sent',sent],['DMs closed',blocked],['Skipped',skipped],['Ineligible',ineligible]]) {
+          if (people.length) delivery.append(node('p',heading+' · '+people.join(', ')));
+        }
+        label.append(delivery);
+      }
+    }
     const controls = node('div', '');
     controls.className = 'register-actions';
     const values = { event:event.key, kind:event.kind };

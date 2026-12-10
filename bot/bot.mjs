@@ -4698,21 +4698,24 @@ async function sendTrainingInvitations(now) {
     }
     for (const memberId of new Set([...selected,...recruits,...(session.shortlist??[])])) {
       const current=sessions[id];
-      if (!current || current.start<=Date.now() || current.inviteStatus?.[memberId]) continue;
+      if (!current || current.start<=Date.now()) continue;
+      const explicitlyInvited=current.invitedPeople?.includes(memberId) && !current.squadLeaderScope;
+      const previous=current.inviteStatus?.[memberId];
+      if (previous && !(explicitlyInvited && previous==='skipped')) continue;
       if (remaining--<=0) return;
       let status;
       try {
         guild??=await client.guilds.fetch(TAG_TEST_SERVER_ID);
         const member=await jobMember(guild,memberId,true);
-        if (!member || member.pending || member.user.bot || coveredByLeave(current,memberId) ||
+        if (!member || member.pending || member.user.bot || (!explicitlyInvited && coveredByLeave(current,memberId)) ||
             (current.squadLeaderScope && !inviteRecipients(current).includes(memberId)) ||
             (!selected.has(memberId) && !(recruits.includes(memberId) && clubRole(member,RECRUIT_ROLE_ID)) &&
-             !(current.shortlist?.includes(memberId) && stillShortlisted(opsState(),current,member)))) status='skipped';
+             !(current.shortlist?.includes(memberId) && stillShortlisted(opsState(),current,member)))) status=explicitlyInvited?'ineligible':'skipped';
         else {
           const channel=await client.channels.fetch(trainingChannelId(current));
           const canView=channel?.permissionsFor?.(member)?.has('ViewChannel')!==false;
           const link='https://discord.com/channels/'+TAG_TEST_SERVER_ID+'/'+trainingChannelId(current)+'/'+current.messageId;
-          if (!sessions[id] || sessions[id].start!==current.start || coveredByLeave(sessions[id],memberId)) continue;
+          if (!sessions[id] || sessions[id].start!==current.start || (!explicitlyInvited && coveredByLeave(sessions[id],memberId))) continue;
           await member.user.send({
             content:'Training invitation · '+current.type+' · <t:'+Math.floor(current.start/1000)+':F>\n'+
               (canView?'Sign up: '+link:'Contact Training Cadre for signup access.'),
