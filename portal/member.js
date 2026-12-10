@@ -839,6 +839,11 @@ function managedEvents(events, groups) {
     const controls = node('div', '');
     controls.className = 'register-actions';
     const values = { event:event.key, kind:event.kind };
+    if (event.canRetryInvites) {
+      const retry=button('Retry missed invites',true);
+      retry.onclick=()=>void save('retry-training-invites',values,retry);
+      controls.append(retry);
+    }
     if (event.canEdit) {
       const edit = button('Edit event', true);
       edit.onclick = () => eventEditor(event,groups,events);

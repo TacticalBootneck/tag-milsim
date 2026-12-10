@@ -419,9 +419,9 @@ async function dashboardAction(request, response, member) {
   }
   let input;
   try { input = JSON.parse(raw); } catch { return reply(response, 400, 'Invalid request.'); }
-  if (!input || !['attendance','confirm-standing','leave','withdraw-leave','edit-leave','approve-leave','standing','event-standing','event-unassign','members','sunday','training','cancel-event','delete-event','archive-event','edit-event','member-admin','member-rank','member-service','member-role','roster-unit','roster-element','campaign-release','member-details'].includes(input.action)) return reply(response, 400, 'Invalid action.');
+  if (!input || !['attendance','confirm-standing','leave','withdraw-leave','edit-leave','approve-leave','standing','event-standing','event-unassign','members','sunday','training','cancel-event','delete-event','archive-event','edit-event','retry-training-invites','member-admin','member-rank','member-service','member-role','roster-unit','roster-element','campaign-release','member-details'].includes(input.action)) return reply(response, 400, 'Invalid action.');
   const access = accessFor(member);
-  const trainingEventAction=input.values?.kind==='training' && ['edit-event','cancel-event','delete-event'].includes(input.action) && unitNavigation(member).cadre;
+  const trainingEventAction=input.values?.kind==='training' && ['edit-event','cancel-event','delete-event','retry-training-invites'].includes(input.action) && unitNavigation(member).cadre;
   if (!trainingEventAction && ((!['confirm-standing','leave','withdraw-leave','edit-leave','member-details'].includes(input.action) && access === 'Member') ||
       (['standing','event-standing','event-unassign','members','delete-event','archive-event','member-admin','member-rank','member-service','member-role','roster-unit','roster-element','campaign-release'].includes(input.action) && access !== 'Command') ||
       (['leave','withdraw-leave','edit-leave'].includes(input.action) && input.values?.member != null && input.values.member !== member.user.id && access === 'Member') ||
@@ -599,7 +599,7 @@ async function memberData(member, view) {
         const hasBookings = kind === 'sunday' ? Object.values(event.seats ?? {}).some(seat => seat.status === 'confirmed')
           : Object.keys(event.bookings ?? {}).length;
         return { key, kind, title:event.title || event.type, start:event.start, cancelled, archived,
-          ...(kind==='training'?{inviteDelivery:Object.entries(record(event.inviteStatus)).reduce((totals,[memberId,status])=>{
+          ...(kind==='training'?{canRetryInvites:!!event.messageId && !event.cardRemoved && !cancelled && !archived && event.start>now, inviteDelivery:Object.entries(record(event.inviteStatus)).reduce((totals,[memberId,status])=>{
             (totals[status]??=[]).push(name(memberId));
             return totals;
           },Object.create(null))}:{}),

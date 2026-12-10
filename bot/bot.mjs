@@ -3636,7 +3636,7 @@ function startWebsiteBridge(guild) {
         return send(200,[...channels.values()].filter(channel=>trainingChannelAllowed(channel,guild,member))
           .map(({id,name})=>({id,name})).sort((a,b)=>a.name.localeCompare(b.name)));
       }
-      const managesEvent=['edit-event','cancel-event','delete-event','archive-event'].includes(action);
+      const managesEvent=['edit-event','cancel-event','delete-event','archive-event','retry-training-invites'].includes(action);
       if (managesEvent && !command) {
         const owned=values.kind==='training' && (sessions[values.event]??cancelledSessions[values.event])?.scheduleActor===actor;
         const sundayStaff=values.kind==='sunday' && staff && ['edit-event','cancel-event'].includes(action);
@@ -3886,6 +3886,16 @@ function startWebsiteBridge(guild) {
         }
         saveSunday({...sundayData,publicCampaign:entries});
         return send(200,values.remove===true?'Campaign entry removed.':'Campaign entry published.');
+      }
+      if (action==='retry-training-invites') {
+        const session=values.kind==='training' && sessions[values.event];
+        if (!session?.messageId || session.cardRemoved || session.cancelledAt || session.start<=Date.now()) {
+          return send(409,'Choose a published training session that has not started.');
+        }
+        const inviteStatus=Object.fromEntries(Object.entries(session.inviteStatus??{}).filter(([,status])=>status==='sent'));
+        saveSession(values.event,{...session,inviteStatus});
+        runMaintenance();
+        return send(200,'Missed invites queued for retry. Members already marked sent will not be sent another DM.');
       }
       if (action === 'edit-event') {
         if (values.kind==='training' && Array.isArray(values.invitePeople)) {
