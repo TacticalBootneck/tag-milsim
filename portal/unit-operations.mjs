@@ -166,9 +166,16 @@ export function createUnitOperations({dataDir,origin,context,sendJob,getChannels
     const gameMaster=has(state.settings.roles.gm);
     const instructors=state.settings.roles;
     const cadre=has(ctx.roles.cadre) || Object.keys(specialties).some(key=>has(instructors[key])) || has(instructors.t1) || has(instructors.t2);
-    const assign=entry=>Boolean(entry && (['t1','t2'].includes(entry.specialty)
-      ? has(instructors[entry.specialty])
-      : entry.specialty && has(instructors[entry.specialty])));
+    const assign=entry=>{
+      const specialty=entry?.specialty;
+      if (!specialty) return false;
+      const role=instructors[specialty];
+      if (specialty==='t1' && !role) {
+        const fallback=process.env.BASIC_TRAINING_CADRE_T1_ROLE_ID;
+        return fallback?has(fallback):command||has(ctx.roles.cadre);
+      }
+      return has(role);
+    };
     return {command,leader,squadLeader,cadre,gameMaster,assign,review:entry=>command || has(entry?.reviewer) || assign(entry) ||
       Boolean(entry && !entry.reviewer && !instructors[entry.specialty] && has(ctx.roles.cadre))};
   }
@@ -491,7 +498,7 @@ export function createUnitOperations({dataDir,origin,context,sendJob,getChannels
     check(existing||!course.archivedAt,'Restore the course before assigning an assessment.',409);
     const qualificationKey=course.qualification;
     check(!existing || existing.course===course.id,'An existing assessment keeps its original course.');
-    check(access.cadre&&access.assign(qualification(state,qualificationKey,ctx)),'The matching Training Cadre role is required.',403);
+    check((access.cadre||access.command&&qualificationKey==='t1')&&access.assign(qualification(state,qualificationKey,ctx)),'The matching Training Cadre role is required.',403);
     check(!existing || existing.status==='draft','Completed assessments are kept as history. Create another attempt.',409);
     const candidate=existing?.member??input.member;
     check(ctx.members[candidate] && candidate!==actor,'Choose another screened TAG member.');
@@ -770,7 +777,7 @@ export function createUnitOperations({dataDir,origin,context,sendJob,getChannels
       case 'bulk-results': {
         const event=needEvent(ctx,input.event);
         const qual=qualification(state,event.qualification,ctx);
-        check(access.cadre&&access.assign(qual),'The matching Training Cadre role is required.',403);
+        check((access.cadre||access.command&&event.basicStage==='t1')&&access.assign(qual),'The matching Training Cadre role is required.',403);
         check(event.start<=now(),'Sign off a session after it starts.');
         const rows=list(input.rows,1000,'candidate results');
         check(rows.length && new Set(rows.map(row=>row?.member)).size===rows.length,'Choose unique candidate rows.');

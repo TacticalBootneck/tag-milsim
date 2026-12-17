@@ -273,6 +273,9 @@ function resultNotice(record) {
 async function recordTrainingResult(interaction, draft) {
   const { sessionId: id, user, result } = draft;
   const session = sessions[id];
+  if (!session || session.start>Date.now() || session.bookings?.[user.id]!=='recruit') {
+    return interaction.editReply('This result was not saved. Choose a started session with this recruit booked.');
+  }
   const stage = trainingStage(session);
   if (!stage || !unitStageRole(interaction.member,stage)) return interaction.editReply('The matching Basic Training '+(stage ?? 'stage').toUpperCase()+' Cadre role is required.');
   const previous = session.results?.[user.id];
@@ -302,9 +305,13 @@ async function recordTrainingResult(interaction, draft) {
     const record = previous ?? { result, route, stage, staffId: interaction.user.id, recordedAt: Date.now() };
     const storeResult = update => {
       const latest = sessions[id];
+      if (!latest || latest.bookings?.[user.id]!=='recruit' || retiredWebsiteEvents.has(id)) return false;
       saveSession(id, { ...latest, results: { ...latest.results, [user.id]: update } });
+      return sessions[id]?.results?.[user.id]===update;
     };
-    if (!previous) storeResult(record);
+    if (!previous && !storeResult(record)) {
+      return interaction.editReply('This result was not saved because the session or its booking changed. Refresh the sign-off card and try again.');
+    }
     if (result === 'passed' && route === 'rangers' && member.roles.cache.has(RECRUIT_ROLE_ID)) {
       try {
         await member.roles.add(PROBATIONARY_ROLE_ID);
@@ -4310,7 +4317,9 @@ function squadTrainingAllowed(member,scope) {
   return scope.every(key=>led.includes(key));
 }
 function unitStageRole(member,stage) {
-  return clubRole(member,opsState()?.settings.roles[stage] || process.env['BASIC_TRAINING_CADRE_'+stage.toUpperCase()+'_ROLE_ID']);
+  const role=opsState()?.settings.roles[stage] || process.env['BASIC_TRAINING_CADRE_'+stage.toUpperCase()+'_ROLE_ID'];
+  if (!role && stage==='t1') return clubRole(member,COMMAND_ROLE_ID) || clubRole(member,TRAINING_CADRE_ROLE_ID);
+  return clubRole(member,role);
 }
 function specialistStageRole(member,event) {
   if (!event?.qualificationRoleId) return false;
