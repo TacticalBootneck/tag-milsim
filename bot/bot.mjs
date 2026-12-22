@@ -19,6 +19,7 @@ const {
   START_HERE_CHANNEL_ID, RECRUIT_HELP_CHANNEL_ID, RESERVE_ROLE_ID,
   PROBATIONARY_ROLE_ID, UPCOMING_OPS_CHANNEL_ID, SUNDAY_MEMBER_ROLE_ID, ROSTER_CHANNEL_ID, LOA_STAFF_CHANNEL_ID, SPECIALIST_TRAINING_CHANNEL_ID, MILESTONE_STAFF_CHANNEL_ID,
 } = process.env;
+const removalCommanderRole = process.env.TAG_HONOURS_COMMANDER_ROLE_ID;
 
 if (!DISCORD_TOKEN) throw new Error('Set DISCORD_TOKEN in .env.');
 for (const [name, value] of Object.entries({
@@ -2234,7 +2235,7 @@ const workflowsCommand = new SlashCommandBuilder().setName('tag').setDescription
 function qualificationAssignable(role, guild) {
   return role && role.id !== guild.id && role.editable && !role.managed
     && role.permissions.bitfield === 0n
-    && ![COMMAND_ROLE_ID, TRAINING_CADRE_ROLE_ID, RECRUIT_ROLE_ID, PROBATIONARY_ROLE_ID, SUNDAY_MEMBER_ROLE_ID, RESERVE_ROLE_ID].includes(role.id);
+    && ![COMMAND_ROLE_ID, TRAINING_CADRE_ROLE_ID, RECRUIT_ROLE_ID, PROBATIONARY_ROLE_ID, SUNDAY_MEMBER_ROLE_ID, RESERVE_ROLE_ID, removalCommanderRole].includes(role.id);
 }
 
 function leaveModal(id, key) {
@@ -2914,11 +2915,17 @@ function queueEventNotice(recipients,content) {
   saveSunday({...sundayData,eventNotices:notices});
 }
 
+function removalSafeguarded(id) {
+  return sundayData.memberDetails?.[id]?.removalSafeguard===true;
+}
+
 async function removeForPolicy(member,reason) {
+  if (removalSafeguarded(member.id)) return false;
   policyDepartures.set(member.id,reason);
   try { await member.kick(reason); }
   catch (error) { policyDepartures.delete(member.id); throw error; }
   setTimeout(()=>policyDepartures.delete(member.id),60_000).unref();
+  return true;
 }
 
 function queueStaffNotice(content) {
@@ -3079,6 +3086,11 @@ function attendedT1(member) {
     (session.attendance?.[member.id]?.status==='attended' || ['passed','repeat'].includes(session.results?.[member.id]?.result)));
 }
 
+function passedCurrentT2(member) {
+  return Object.values(sessions).some(session=>trainingStage(session)==='t2' &&
+    session.start>=member.joinedTimestamp && session.results?.[member.id]?.result==='passed');
+}
+
 function hasCurrentLeave(memberId, now) {
   const today=Date.parse(ukDate(now)+'T00:00:00Z')/86400000;
   return leaveIntervals(sundayData.leaveRanges?.[memberId] ?? [],legacyLeaveRanges(memberId))
@@ -3124,9 +3136,10 @@ async function checkParticipation(guild) {
     }
 
     // The website applies the rolling ten-week policy to active members after closeout.
-    if (role==='Full Member' || role==='Probationary') continue;
-    const t1Done=role==='Recruit' && attendedT1(member);
-    const type=role==='Recruit' && !t1Done ? 'recruit' : role==='Reserve' && !person?.reserveExempt ? 'reserve' : null;
+    if (role==='Full Member' || role==='Probationary' || removalSafeguarded(id)) continue;
+    const type=role==='Recruit'
+      ? (passedCurrentT2(member)?null:attendedT1(member)?'recruit-t2':'recruit')
+      : role==='Reserve' && !person?.reserveExempt ? 'reserve' : null;
     const lastActivity=type==='reserve' ? Math.max(state.roleSince,...sundays.filter(event=>event.attendance?.[id]?.status==='attended').map(event=>event.start)) : member.joinedTimestamp;
     const episode=type==='member' ? progress.episode : lastActivity;
     const notice=state.notice?.type===type && state.notice.episode===episode ? state.notice : null;
@@ -3135,11 +3148,12 @@ async function checkParticipation(guild) {
       state.removalNoticeAt=null;
       updateParticipation(id,state);
     }
-    if (!type || onLeave && type!=='recruit') continue;
+    if (!type || onLeave && type==='reserve') continue;
     const step=participationStage({type,now,base:lastActivity,missed:progress.missed,notice});
     if (!step) continue;
     if (step.stage) {
       const text=type==='recruit' ? 'You have not completed Basic Training T1 and are being considered inactive. Attend T1 within one week to avoid removal from TAG.'
+        : type==='recruit-t2' ? 'You have two weeks to pass Basic Training T2 before removal from TAG. Book the next available session or contact Training Cadre if you need help.'
         : type==='reserve' ? 'You have been inactive in Reserve for three months. Attend a Sunday event or contact Command about an exemption within two weeks to avoid removal.'
         : step.stage===4 ? 'Final TAG inactivity warning: four recorded Sunday weeks missed. Attend a Sunday event to avoid removal after a fifth missed week.'
         : 'TAG inactivity warning: '+step.stage+' recorded Sunday weeks missed. Please attend the next Sunday event or file leave if needed.';
@@ -3148,7 +3162,9 @@ async function checkParticipation(guild) {
     }
     if (!member.kickable) continue;
     const eligibleNow = () => {
-      if (type === 'recruit') return !attendedT1(member);
+      if (removalSafeguarded(id)) return false;
+      if (type === 'recruit') return !attendedT1(member) && !passedCurrentT2(member);
+      if (type === 'recruit-t2') return !passedCurrentT2(member);
       if (hasCurrentLeave(id,Date.now())) return false;
       const latest=recordedSundays(Object.values(sundayData.events),Date.now());
       if (type==='reserve') return !sundayData.memberDetails?.[id]?.reserveExempt &&
@@ -3166,7 +3182,7 @@ async function checkParticipation(guild) {
         updateParticipation(id,state);
       }
       if (!eligibleNow() || participationRole(currentMember)!==role) continue;
-      await removeForPolicy(currentMember,'TAG inactivity policy: '+type);
+      if (!await removeForPolicy(currentMember,'TAG inactivity policy: '+type)) continue;
       updateParticipation(id,{...state,removedAt:Date.now()});
       releaseDepartedMember(id);
       delete directory[id];
@@ -3632,6 +3648,21 @@ function startWebsiteBridge(guild) {
       if (!member || member.pending || member.user.bot) return send(403, 'TAG membership required.');
       const command = Boolean(COMMAND_ROLE_ID && member.roles.cache.has(COMMAND_ROLE_ID));
       const staff = command || Boolean(TRAINING_CADRE_ROLE_ID && member.roles.cache.has(TRAINING_CADRE_ROLE_ID));
+      if (action==='member-removal-safeguard') {
+        if (!clubRole(member,removalCommanderRole)) return send(403,'TAG Commander access required.');
+        if (typeof values.member!=='string' || !/^\d{17,20}$/.test(values.member) || typeof values.enabled!=='boolean') {
+          return send(400,'Choose a member and safeguard setting.');
+        }
+        const target=await guild.members.fetch({user:values.member,force:true}).catch(()=>null);
+        if (!target || target.user.bot) return send(404,'TAG member not found.');
+        if (removalSafeguarded(target.id)===values.enabled) return send(200,'Removal safeguard is already set.');
+        const details={...sundayData.memberDetails?.[target.id],removalSafeguard:values.enabled,
+          removalSafeguardBy:actor,removalSafeguardAt:Date.now()};
+        const participation={...sundayData.participation};
+        if (participation[target.id]) participation[target.id]={...participation[target.id],notice:null,removalNoticeAt:null};
+        saveSunday({...sundayData,participation,memberDetails:{...sundayData.memberDetails,[target.id]:details}});
+        return send(200,values.enabled?'Safeguarded from automatic Discord removal.':'Removal safeguard cleared.');
+      }
       if (action === 'confirm-standing') {
         if (typeof values.event !== 'string' || !/^[a-zA-Z0-9-]{1,63}$/.test(values.event)) return send(400,'Choose an operation.');
         return confirmStandingSeat(values.event,actor)
@@ -3793,7 +3824,7 @@ function startWebsiteBridge(guild) {
           return send(200, await nicknameResult(guild,target.id,'Member details saved.'));
         }
         const canManage = role => role && role.id !== guild.id && role.editable && !role.managed &&
-          role.permissions.bitfield === 0n && ![COMMAND_ROLE_ID,TRAINING_CADRE_ROLE_ID].includes(role.id);
+          role.permissions.bitfield === 0n && ![COMMAND_ROLE_ID,TRAINING_CADRE_ROLE_ID,removalCommanderRole].includes(role.id);
         const recordedOperations = () => Object.values(sundayData.events).filter(event =>
           event.type==='operation' && !event.cancelledAt && event.start<=Date.now() &&
           event.attendance?.[target.id]?.status==='attended').length;
@@ -3854,6 +3885,7 @@ function startWebsiteBridge(guild) {
         return send(200, [{ rank:canonicalRank(sundayData.memberDetails?.[target.id]?.rank), ranks:Object.entries(ranks),
           attendanceRequired:sundayData.memberDetails?.[target.id]?.attendanceRequired !== false,
           attendanceExempt:sundayData.memberDetails?.[target.id]?.attendanceExempt === true,
+          ...(clubRole(member,removalCommanderRole)?{removalSafeguard:removalSafeguarded(target.id)}:{}),
           reserveExempt:sundayData.memberDetails?.[target.id]?.reserveExempt === true,
           reserveExemptionReason:sundayData.memberDetails?.[target.id]?.reserveExemptionReason ?? '',
           recordedOperations:recordedOperations(),
@@ -4564,10 +4596,11 @@ async function runUnitJob(guild,key) {
         };
         unitCheck(eligibility(),503,'Attendance case is on hold or no longer eligible.');
         if (job.stage===4) {
+          unitCheck(!removalSafeguarded(target.id),503,'Member is safeguarded from bot removal.');
           unitCheck(target.kickable,403,'Discord does not allow the bot to remove this member.');
           await sendPrivate(target.user,'Command attendance policy: you have reached the TAG removal threshold.');
           unitCheck(eligibility(),503,'Attendance case was put on hold.');
-          await removeForPolicy(target,'TAG rolling ten-week attendance policy');
+          unitCheck(await removeForPolicy(target,'TAG rolling ten-week attendance policy'),503,'Member is safeguarded from bot removal.');
           updateParticipation(target.id,{...sundayData.participation?.[target.id],joined:target.joinedTimestamp,removedAt:Date.now()});
           releaseDepartedMember(target.id);
         } else {

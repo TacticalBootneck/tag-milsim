@@ -8,6 +8,7 @@ if [[ $# -ne 1 || ! "$1" =~ ^[0-9]{17,20}$ ]]; then
 fi
 bundle="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 website_env="$HOME/tag-website/portal/.env"
+bot_env="$HOME/tag-bot/.env"
 units=(tag-bot.service tag-website.service)
 
 for unit in "${units[@]}"; do
@@ -19,12 +20,14 @@ done
 
 bash "$bundle/install.sh"
 
-if ! grep -Fxq "TAG_HONOURS_COMMANDER_ROLE_ID=$1" "$website_env"; then
-  config_backup="$(mktemp "$HOME/tag-website-env-backup.XXXXXXXX")"
-  cp -- "$website_env" "$config_backup"
-  sed -i -E '/^[[:space:]]*(export[[:space:]]+)?TAG_HONOURS_COMMANDER_ROLE_ID[[:space:]]*=/d' "$website_env"
-  printf '\nTAG_HONOURS_COMMANDER_ROLE_ID=%s\n' "$1" >> "$website_env"
-fi
+for config in "$website_env" "$bot_env"; do
+  if ! grep -Fxq "TAG_HONOURS_COMMANDER_ROLE_ID=$1" "$config"; then
+    config_backup="$(mktemp "$HOME/tag-role-env-backup.XXXXXXXX")"
+    cp -- "$config" "$config_backup"
+    sed -i -E '/^[[:space:]]*(export[[:space:]]+)?TAG_HONOURS_COMMANDER_ROLE_ID[[:space:]]*=/d' "$config"
+    printf '\nTAG_HONOURS_COMMANDER_ROLE_ID=%s\n' "$1" >> "$config"
+  fi
+done
 
 systemctl --user restart "${units[@]}"
 for attempt in {1..20}; do

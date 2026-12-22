@@ -666,6 +666,20 @@ async function loadMemberManagement(chooser, details) {
       };
     }
     details.replaceChildren(rankForm,serviceForm);
+    if (typeof data.removalSafeguard==='boolean') {
+      const safeguard=node('form','');
+      safeguard.append(node('h3','Automatic removal safeguard'));
+      const enabled=field(safeguard,'Safeguard from automatic Discord removal',input('checkbox'));
+      enabled.checked=data.removalSafeguard;
+      const control=button('Save safeguard');
+      control.type='submit';
+      safeguard.append(control);
+      safeguard.onsubmit=event=>{
+        event.preventDefault();
+        if (chooser.value===member) void save('member-removal-safeguard',{member,enabled:enabled.checked},control);
+      };
+      details.append(safeguard);
+    }
     for (const qualification of [false,true]) {
       const list = node('div','');
       list.append(node('h3',qualification ? 'Qualifications' : 'Discord roles'));

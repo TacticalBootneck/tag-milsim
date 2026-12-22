@@ -78,10 +78,13 @@ export function sundayProgress(events, memberId, after, protectedAt) {
 export function participationStage({type,now,base,missed=0,notice}) {
   const last=notice?.stage ?? 0;
   const since=notice?.at ?? 0;
-  if (last && now-since < (type==='reserve' ? 2*week : week)) return null;
+  if (last && now-since < (['reserve','recruit-t2'].includes(type) ? 2*week : week)) return null;
   if (type==='recruit') {
     if (!last && now-base >= 3*week) return {stage:3};
     if (last===3 && now-base >= 4*week) return {remove:true};
+  } else if (type==='recruit-t2') {
+    if (!last && now-base >= 6*week) return {stage:6};
+    if (last===6 && now-base >= 8*week) return {remove:true};
   } else if (type==='reserve') {
     if (!last && now>=monthsFrom(base,3)) return {stage:1};
     if (last===1) return {remove:true};

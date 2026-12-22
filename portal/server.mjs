@@ -1,6 +1,6 @@
 import { createUnitOperations, WorkflowError } from './unit-operations.mjs';
 import { createCampaignWorkspace } from './campaign-workspace.mjs';
-import { honours, ribbonUrl } from './honours.mjs';
+import { commanderRole, honours, ribbonUrl } from './honours.mjs';
 import { createMediaStore } from './media-store.mjs';
 import { rankedName, baseDisplayName, canonicalRank } from './ranks.mjs';
 import { createServer } from 'node:http';
@@ -419,8 +419,11 @@ async function dashboardAction(request, response, member) {
   }
   let input;
   try { input = JSON.parse(raw); } catch { return reply(response, 400, 'Invalid request.'); }
-  if (!input || !['attendance','confirm-standing','leave','withdraw-leave','edit-leave','approve-leave','standing','event-standing','event-unassign','members','sunday','training','cancel-event','delete-event','archive-event','edit-event','retry-training-invites','member-admin','member-rank','member-service','member-role','roster-unit','roster-element','campaign-release','member-details'].includes(input.action)) return reply(response, 400, 'Invalid action.');
+  if (!input || !['attendance','confirm-standing','leave','withdraw-leave','edit-leave','approve-leave','standing','event-standing','event-unassign','members','sunday','training','cancel-event','delete-event','archive-event','edit-event','retry-training-invites','member-admin','member-removal-safeguard','member-rank','member-service','member-role','roster-unit','roster-element','campaign-release','member-details'].includes(input.action)) return reply(response, 400, 'Invalid action.');
   const access = accessFor(member);
+  if (input.action==='member-removal-safeguard' && (!commanderRole || !member.roles.includes(commanderRole))) {
+    return reply(response,403,'TAG Commander access required.');
+  }
   const trainingEventAction=input.values?.kind==='training' && ['edit-event','cancel-event','delete-event','retry-training-invites'].includes(input.action) && unitNavigation(member).cadre;
   if (!trainingEventAction && ((!['confirm-standing','leave','withdraw-leave','edit-leave','member-details'].includes(input.action) && access === 'Member') ||
       (['standing','event-standing','event-unassign','members','delete-event','archive-event','member-admin','member-rank','member-service','member-role','roster-unit','roster-element','campaign-release'].includes(input.action) && access !== 'Command') ||
