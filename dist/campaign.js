@@ -15,8 +15,12 @@ fetch('/api/public-campaign-overview').then(response => {
   }
   addText(overview,'h3',campaign.title);
   if (campaign.mapName) addText(overview,'p','Arma Reforger map · '+campaign.mapName);
-  for (const paragraph of (campaign.brief??'').split(/\n\s*\n/)) {
-    if (paragraph.trim()) addText(overview,'p',paragraph.trim());
+  for (const [heading, copy] of [['Campaign brief',campaign.brief],['Backstory',campaign.backstory],['End goal',campaign.goal]]) {
+    if (!copy?.trim()) continue;
+    addText(overview,'h4',heading);
+    for (const paragraph of copy.split(/\n\s*\n/)) {
+      if (paragraph.trim()) addText(overview,'p',paragraph.trim());
+    }
   }
 }).catch(()=>addText(overview,'p','The active campaign is temporarily unavailable.'));
 

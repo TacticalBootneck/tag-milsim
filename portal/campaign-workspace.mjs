@@ -429,7 +429,10 @@ export function createCampaignWorkspace({dataDir, origin, requestDiscord, mediaS
   function publicOverview() {
     const state=read();
     const campaign=state.campaigns.find(item=>item.id===state.active && !item.archivedAt);
-    return campaign ? {title:campaign.title,mapName:campaign.mapName,brief:campaign.publicBrief??''} : null;
+    return campaign ? {
+      title:campaign.title,mapName:campaign.mapName,brief:campaign.publicBrief??'',
+      backstory:campaign.backstory??'',goal:campaign.goal??'',
+    } : null;
   }
 
   return {handle,serveImage,deliver,deliverImages,unitContext,publicOverview,publicEntries:() => read().updates,
