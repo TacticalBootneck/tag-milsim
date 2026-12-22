@@ -4,6 +4,22 @@ function addText(parent, tag, text) {
   child.textContent = text;
   parent.append(child);
 }
+const overview = document.querySelector('#active-campaign');
+fetch('/api/public-campaign-overview').then(response => {
+  if (!response.ok) throw new Error('Public campaign overview unavailable');
+  return response.json();
+}).then(campaign => {
+  if (!campaign) {
+    addText(overview,'p','There is no active campaign.');
+    return;
+  }
+  addText(overview,'h3',campaign.title);
+  if (campaign.mapName) addText(overview,'p','Arma Reforger map · '+campaign.mapName);
+  for (const paragraph of (campaign.brief??'').split(/\n\s*\n/)) {
+    if (paragraph.trim()) addText(overview,'p',paragraph.trim());
+  }
+}).catch(()=>addText(overview,'p','The active campaign is temporarily unavailable.'));
+
 fetch('/api/public-campaign').then(response => {
   if (!response.ok) throw new Error('Public campaign feed unavailable');
   return response.json();

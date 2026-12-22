@@ -220,6 +220,7 @@ export function createCampaignWorkspace({dataDir, origin, requestDiscord, mediaS
         const campaign = {
           id:randomUUID(), title:field(input.title,'Campaign name',100), mapName:field(input.mapName,'Map name',100),
           backstory:field(input.backstory,'Backstory',5000), goal:field(input.goal,'End goal',2000),
+          publicBrief:field(input.publicBrief,'Public campaign overview',2400,false),
           map:addImage(input.map), entities:[], reports:[], followups:[], assessments:[], createdAt:now(), archivedAt:null,
         };
         if (prior) prior.archivedAt = now();
@@ -237,6 +238,7 @@ export function createCampaignWorkspace({dataDir, origin, requestDiscord, mediaS
         campaign.backstory = field(input.backstory,'Backstory',5000);
         campaign.goal = field(input.goal,'End goal',2000);
         campaign.progress = field(input.progress,'Campaign progress',2400,false);
+        if (input.publicBrief!==undefined) campaign.publicBrief=field(input.publicBrief,'Public campaign overview',2400,false);
       } else if (input.action === 'entity') {
         requireInput(['person','faction','location'].includes(input.type), 'Choose a record type.');
         const existing = campaign.entities.find(entry => entry.id === input.id);
@@ -424,7 +426,13 @@ export function createCampaignWorkspace({dataDir, origin, requestDiscord, mediaS
     return {roles:state.roles,findings,reports,active:state.active,map:state.campaigns.find(item=>item.id===state.active)?.mapName,
       canAar:Boolean(state.active&&member&&permissions(state,member,false).length)};
   }
-  return {handle,serveImage,deliver,deliverImages,unitContext,publicEntries:() => read().updates,
+  function publicOverview() {
+    const state=read();
+    const campaign=state.campaigns.find(item=>item.id===state.active && !item.archivedAt);
+    return campaign ? {title:campaign.title,mapName:campaign.mapName,brief:campaign.publicBrief??''} : null;
+  }
+
+  return {handle,serveImage,deliver,deliverImages,unitContext,publicOverview,publicEntries:() => read().updates,
     roleSettings:() => read().roles,
     awardWindows:() => read().campaigns.map(({id,title,createdAt,archivedAt})=>({id,title,createdAt,archivedAt}))};
 }

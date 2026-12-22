@@ -386,10 +386,11 @@ function createCampaign(parent) {
   image.accept = 'image/jpeg,image/png,image/webp';
   const backstory = field(form,'Backstory',{type:'textarea',required:true,limit:5000});
   const goal = field(form,'End goal',{type:'textarea',required:true,limit:2000});
+  const publicBrief = field(form,'Public campaign overview (optional)',{type:'textarea',limit:2400});
   submit(form,'Start campaign',async()=>{
     if (workspace.active && !confirm('Archive the active campaign and start a new one?')) return;
     return {action:'create',previous:workspace.active,title:title.value,mapName:mapName.value,
-      map:await jpeg(image.files[0],2400),backstory:backstory.value,goal:goal.value};
+      map:await jpeg(image.files[0],2400),backstory:backstory.value,goal:goal.value,publicBrief:publicBrief.value};
   });
 }
 function configureRoles(parent) {
@@ -588,8 +589,9 @@ function render() {
     const title = field(edit,'Campaign name',{required:true,limit:100,value:campaign.title});
     const backstory = field(edit,'Backstory',{type:'textarea',required:true,limit:5000,value:campaign.backstory});
     const goal = field(edit,'End goal',{type:'textarea',required:true,limit:2000,value:campaign.goal});
+    const publicBrief = field(edit,'Public campaign overview (optional)',{type:'textarea',limit:2400,value:campaign.publicBrief});
     const progress = field(edit,'Campaign progress',{type:'textarea',limit:2400,value:campaign.progress});
-    submit(edit,'Save campaign brief',()=>({action:'brief',campaign:campaign.id,title:title.value,backstory:backstory.value,goal:goal.value,progress:progress.value}));
+    submit(edit,'Save campaign brief',()=>({action:'brief',campaign:campaign.id,title:title.value,backstory:backstory.value,goal:goal.value,progress:progress.value,publicBrief:publicBrief.value}));
     const form = formIn(overview);
     submit(form,'Archive campaign',()=>confirm('Archive this campaign and keep its reports in the archive?')
       ? {action:'archive',campaign:campaign.id} : null);

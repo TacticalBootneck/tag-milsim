@@ -779,6 +779,11 @@ const server = createServer(async (request, response) => {
         ? invite : 'https://discord.gg/GxMSnCMVy2';
       return redirect(response,target);
     }
+    if (path === '/api/public-campaign-overview') {
+      const overview=campaignWorkspace.publicOverview();
+      response.setHeader('Cache-Control','public,max-age=60');
+      return reply(response,200,JSON.stringify(overview),'application/json; charset=utf-8');
+    }
     if (path === '/api/public-campaign') {
       const {data:roster}=await botData('sunday-rosters.json',prepareRoster);
       const entries=Object.values(records(roster.publicCampaign))
