@@ -2673,7 +2673,7 @@ function getGameJoinFeed() {
         :status==='no matching running Reforger process'?'offline'
         :status?'running':'unknown';
       const count=fresh?feed.players?.[key]:undefined;
-      return [key,{...active,state,configured:feed.configured?.[key],players:Number.isInteger(count)&&count>=0&&count<=255?count:null}];
+      return [key,{...active,state,name:typeof feed.names?.[key]==='string'?feed.names[key]:undefined,configured:feed.configured?.[key],players:Number.isInteger(count)&&count>=0&&count<=255?count:null}];
     }));
   } catch {
     return null;
@@ -2687,9 +2687,10 @@ function trainingJoinEligible(event, memberId) {
 }
 
 function joinDetails(key, password, offline = false) {
-  const {label}=tagGameServers[key];
-  return { embeds:[{title:label,color:0x507747,
+  const name=getGameJoinFeed()?.[key]?.name || tagGameServers[key].label;
+  return { embeds:[{title:name,color:0x507747,
     ...(offline?{description:'Last saved password. If recently changed, it takes effect when the game instance restarts.'}:{}),fields:[
+    {name:'Server name',value:name},
     {name:'Join password',value:password || 'No password set'},
   ]}], allowedMentions:safeMentions };
 }
@@ -2714,7 +2715,8 @@ async function refreshGameServerPosts(guild, feed) {
     const active=feed?.[key];
     const state=active?.state??'unknown';
     const players=active?.players;
-    const revision='embed-v3:'+state+':'+(active?.process??'')+':'+(players??'');
+    const name=active?.name || server.label;
+    const revision='embed-v4:'+name+':'+state+':'+(active?.process??'')+':'+(players??'');
     const previous=sundayData.gameServerCards?.[key];
     if (previous?.revision===revision) continue;
     try {
@@ -2729,7 +2731,7 @@ async function refreshGameServerPosts(guild, feed) {
         running:running+'\nJoin details are temporarily unavailable.',
         unknown:'⚪ **Status unavailable**',
       };
-      const body={content:null,embeds:[{title:server.label,color:state==='ready'?0x507747:0x687279,
+      const body={content:null,embeds:[{title:active?.name || server.label,color:state==='ready'?0x507747:0x687279,
         description:descriptions[state]}],
         components:[row],allowedMentions:safeMentions};
       let message;
@@ -3293,15 +3295,16 @@ async function sendEventReminder(kind,id,memberId) {
   const server=tagGameServers[serverKey];
   const details=typeof active?.password==='string' ? joinDetails(serverKey,active.password)
     : typeof active?.configured==='string' ? joinDetails(serverKey,active.configured,true) : {
-    embeds:[{title:server.label,description:active?.state==='offline'
+    embeds:[{title:active?.name || server.label,description:active?.state==='offline'
       ? 'Server is offline. The current password is unavailable.'
       : 'The current password is unavailable.'}],
     allowedMentions:safeMentions,
   };
   let result=typeof active?.password==='string'?'sent':'awaiting_password';
   try {
-    await user.send({...details,content:followUp?'Current game server details for **'+(event.title||event.type)+'**'+location:'**'+(event.title||event.type)+'** starts <t:'+Math.floor(event.start/1000)+':R> (reminder '+phase+').'
-      +(slot?'\nYour slot: '+sundaySeatLabel(slot):'')+location+'\nLatest join details: <#'+server.channel+'>',
+    const serverLine='\nServer name: **'+(active?.name || server.label)+'**';
+    await user.send({...details,content:followUp?'Current game server details for **'+(event.title||event.type)+'**'+serverLine+location:'**'+(event.title||event.type)+'** starts <t:'+Math.floor(event.start/1000)+':R> (reminder '+phase+').'
+      +serverLine+(slot?'\nYour slot: '+sundaySeatLabel(slot):'')+location+'\nLatest join details: <#'+server.channel+'>',
       nonce:createHash('sha256').update((followUp?'join-follow-up:':'start:')+kind+':'+id+':'+key).digest('hex').slice(0,25),enforceNonce:true});
   } catch (error) {
     if (error.code!==50007) { console.warn('Event reminder delivery failed:',error.code??error.name); return; }

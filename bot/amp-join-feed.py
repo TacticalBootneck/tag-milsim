@@ -107,12 +107,20 @@ def main():
     servers = {}
     status = {}
     players = {}
+    names = {}
     try:
         configured = json.loads(CACHE.read_text())
     except (OSError, ValueError):
         configured = {}
     matches = active_servers()
     for key in INSTANCES:
+        config_path = BASE / INSTANCES[key] / "arma-reforger/1874900/Configs/serverconfig.json"
+        try:
+            name = json.loads(config_path.read_text())["game"]["name"]
+            if isinstance(name, str) and name.strip():
+                names[key] = name.strip()[:200]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
         processes = matches.get(key, [])
         status[key] = 'no matching running Reforger process' if not processes else 'multiple matching Reforger processes'
         if len(processes) <= 1:
@@ -152,7 +160,7 @@ def main():
     with tempfile.NamedTemporaryFile(dir=FEED.parent, delete=False, mode="w") as file:
         path = pathlib.Path(file.name)
         try:
-            json.dump({"updatedAt": int(time.time() * 1000), "servers": servers, "status": status, "players": players, "configured": configured}, file)
+            json.dump({"updatedAt": int(time.time() * 1000), "servers": servers, "status": status, "players": players, "names": names, "configured": configured}, file)
             file.flush()
             os.fchown(file.fileno(), -1, grp.getgrnam('ubuntu').gr_gid)
             os.fchmod(file.fileno(), 0o640)
